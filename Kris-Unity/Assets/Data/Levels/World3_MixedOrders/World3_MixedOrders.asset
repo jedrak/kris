@@ -1,0 +1,19 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 83da49f6ee964020965ec40e03aa81df, type: 3}
+  m_Name: World3_MixedOrders
+  m_EditorClassIdentifier: 
+  Title: "Mixed orders"
+  Description: "Obstacles and every product type at once."
+  Levels:
+  - {fileID: 11400000, guid: 1ae18d6165f64729898f0e902bb32f15, type: 2}
+  - {fileID: 11400000, guid: 4ca8c417208a495dab09cd285aa984bd, type: 2}

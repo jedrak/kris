@@ -1,0 +1,18 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2db2509b148d3904eb0a9d5dd438428c, type: 3}
+  m_Name: 3-2_KitchenSink
+  m_EditorClassIdentifier: 
+  Title: "Kitchen sink"
+  Hint: "One of each type. Heavy products squash eggs, tools pierce milk, spills ruin flour, a cup catches spills."
+  Size: {x: 15, y: 9, z: 4}
+  Content: "@A=tools B=flour C=container D=spices E=eggs F=milk\n...............\n.p.............\n...............\n..A..B..C......\n..A..B..C..ttt.\n...........ttt.\n..D..E..F......\n..D..E..F......\n...............\n---\n...............\n...............\n...............\n...............\n...........ttt.\n...........ttt.\n...............\n...............\n...............\n---\n...............\n...............\n...............\n...............\n...............\n...............\n...............\n...............\n...............\n\n---\n...............\n...............\n...............\n...............\n...............\n...............\n...............\n...............\n...............\n"

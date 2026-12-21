@@ -15,14 +15,24 @@ namespace Kris.Packing
     /// Enter runs the stress test: products break into single cells that fall with gravity, then the
     /// product types interact (see StressTest). A pass loads the next level; after a fail, Esc, Z or
     /// Backspace go back to packing as it was before the test.
+    ///
+    /// Levels come from a CampaignData asset (Assets/Data/Levels/Campaign.asset): a list of worlds, each a
+    /// list of LevelData assets, played in order. Finishing the last level of a world moves on to the next
+    /// world. M opens the world map. Levels are made with the level editor (Kris > Level Editor).
     /// </summary>
     public class PackingPocController : MonoBehaviour
     {
         [Header("Levels")]
-        [Tooltip("Index into PackingSampleLevels.All to start with.")]
-        [SerializeField] private int m_StartLevel = 0;
+        [Tooltip("All worlds and their levels. In the editor, the first CampaignData asset in the project is used when this is empty.")]
+        [SerializeField] private CampaignData m_Campaign;
+        [Tooltip("For testing: every level is open, and the game starts at Start World / Start Level instead of where the player left off. Progress is still saved.")]
+        [SerializeField] private bool m_AllLevelsOpen = false;
+        [Tooltip("World to start in, counted from 1. Only used when All Levels Open is on.")]
+        [SerializeField, Min(1)] private int m_StartWorld = 1;
+        [Tooltip("Level to start with inside the start world, counted from 1. Only used when All Levels Open is on.")]
+        [SerializeField, Min(1)] private int m_StartLevel = 1;
 
-        [Tooltip("Optional: your own level in the PackingBoard text format. When set, it's added as the last level and loaded first.")]
+        [Tooltip("Optional: your own level in the PackingBoard text format. When set, it's added as a \"Custom\" world at the end and loaded first.")]
         [TextArea(8, 30)]
         [SerializeField] private string m_CustomLevel = "";
 
@@ -70,6 +80,18 @@ namespace Kris.Packing
             public string Name;
             public string Hint;
             public string Text;
+            public int World;   // index into m_Worlds
+            public int Number;  // 1-based position inside its world
+            public LevelData Source; // null for the Inspector's custom level
+            public bool AlwaysOpen;  // custom and editor test levels skip the unlock order
+        }
+
+        private struct WorldEntry
+        {
+            public string Name;
+            public string Description;
+            public int First;   // index into m_Levels of its first level
+            public int Count;
         }
 
         private class ProductView
@@ -98,7 +120,10 @@ namespace Kris.Packing
 
         private const float CellScale = 0.92f;
 
-        private readonly List<LevelEntry> m_Levels = new List<LevelEntry>();
+        private readonly List<LevelEntry> m_Levels = new List<LevelEntry>(); // all levels of all worlds, in play order
+        private readonly List<WorldEntry> m_Worlds = new List<WorldEntry>();
+        private bool m_ShowMap;
+        private Vector2 m_MapScroll;
         private readonly List<ProductView> m_ProductViews = new List<ProductView>();
         private readonly Dictionary<Color, Material> m_Materials = new Dictionary<Color, Material>();
         private readonly List<Renderer> m_BagFloor = new List<Renderer>();
@@ -141,17 +166,75 @@ namespace Kris.Packing
 
         private void Start()
         {
-            foreach (PackingSampleLevels.Level l in PackingSampleLevels.All)
-                m_Levels.Add(new LevelEntry { Name = l.Name, Hint = l.Hint, Text = l.Text });
+#if UNITY_EDITOR
+            if (m_Campaign == null)
+            {
+                string[] found = UnityEditor.AssetDatabase.FindAssets("t:CampaignData");
+                if (found.Length > 0)
+                    m_Campaign = UnityEditor.AssetDatabase.LoadAssetAtPath<CampaignData>(UnityEditor.AssetDatabase.GUIDToAssetPath(found[0]));
+            }
+#endif
+            if (m_Campaign != null)
+                foreach (WorldData w in m_Campaign.Worlds)
+                    if (w != null) AddWorld(w.DisplayName, w.Description, w.Levels);
+
+            int start = -1;
             if (!string.IsNullOrWhiteSpace(m_CustomLevel))
             {
-                m_Levels.Add(new LevelEntry { Name = "Custom level", Hint = "From the Inspector.", Text = m_CustomLevel });
-                m_StartLevel = m_Levels.Count - 1;
+                AddWorld("Custom", "Your level from the Inspector.", new List<LevelEntry>
+                {
+                    new LevelEntry { Name = "Custom level", Hint = "From the Inspector.", Text = m_CustomLevel, AlwaysOpen = true },
+                });
+                start = m_Levels.Count - 1;
             }
+#if UNITY_EDITOR
+            // "Play" in the level editor: start on the editor's working copy of that level (saved or not),
+            // in its place in the campaign, or in an extra "Editor" world if it isn't in any world yet.
+            string playPath = TakeSessionString(PlayLevelKey);
+            string playText = TakeSessionString(PlayLevelTextKey);
+            string playTitle = TakeSessionString(PlayLevelTitleKey);
+            string playHint = TakeSessionString(PlayLevelHintKey);
+            LevelData playLevel = string.IsNullOrEmpty(playPath) ? null : UnityEditor.AssetDatabase.LoadAssetAtPath<LevelData>(playPath);
+            if (playLevel != null || !string.IsNullOrEmpty(playText))
+            {
+                var draft = new LevelEntry
+                {
+                    Name = string.IsNullOrEmpty(playTitle) ? playLevel != null ? playLevel.DisplayName : "Editor level" : playTitle,
+                    Hint = playHint,
+                    Text = string.IsNullOrEmpty(playText) && playLevel != null ? playLevel.Content : playText,
+                    Source = playLevel,
+                };
+                start = playLevel != null ? m_Levels.FindIndex(l => l.Source == playLevel) : -1;
+                if (start >= 0)
+                {
+                    draft.World = m_Levels[start].World;
+                    draft.Number = m_Levels[start].Number;
+                    m_Levels[start] = draft;
+                }
+                else
+                {
+                    draft.AlwaysOpen = true;
+                    AddWorld("Editor", "Played from the level editor.", new List<LevelEntry> { draft });
+                    start = m_Levels.Count - 1;
+                }
+            }
+#endif
+            if (m_Worlds.Count == 0)
+            {
+                m_Error = "No levels: assign a CampaignData asset with worlds and levels to Campaign.";
+                Debug.LogError(m_Error);
+                return;
+            }
+            if (start < 0 && m_AllLevelsOpen)
+            {
+                WorldEntry w = m_Worlds[Mathf.Clamp(m_StartWorld - 1, 0, m_Worlds.Count - 1)];
+                start = w.First + Mathf.Clamp(m_StartLevel - 1, 0, w.Count - 1);
+            }
+            if (start < 0) start = FirstUnpassedLevel();
 
             SetupCamera();
             SetupLight();
-            LoadLevel(Mathf.Clamp(m_StartLevel, 0, m_Levels.Count - 1));
+            LoadLevel(start);
         }
 
         private void Update()
@@ -166,7 +249,100 @@ namespace Kris.Packing
             UpdateCamera();
         }
 
-        // ------------------------------------------------------------------ level
+        // ------------------------------------------------------------------ worlds and levels
+
+        /// <summary>Key the level editor uses to tell the game which level asset to start with.</summary>
+        public const string PlayLevelKey = "Kris.Packing.PlayLevel";
+        /// <summary>Keys for the level editor's unsaved version of that level (text, title, hint).</summary>
+        public const string PlayLevelTextKey = "Kris.Packing.PlayLevel.Text";
+        public const string PlayLevelTitleKey = "Kris.Packing.PlayLevel.Title";
+        public const string PlayLevelHintKey = "Kris.Packing.PlayLevel.Hint";
+
+#if UNITY_EDITOR
+        private static string TakeSessionString(string key)
+        {
+            string value = UnityEditor.SessionState.GetString(key, string.Empty);
+            UnityEditor.SessionState.EraseString(key);
+            return value;
+        }
+#endif
+
+        private void AddWorld(string name, string description, IList<LevelData> levels)
+        {
+            var entries = new List<LevelEntry>();
+            foreach (LevelData l in levels)
+                if (l != null) entries.Add(new LevelEntry { Name = l.DisplayName, Hint = l.Hint, Text = l.Content, Source = l });
+            AddWorld(name, description, entries);
+        }
+
+        private void AddWorld(string name, string description, List<LevelEntry> levels)
+        {
+            if (levels.Count == 0) return;
+            m_Worlds.Add(new WorldEntry { Name = name, Description = description, First = m_Levels.Count, Count = levels.Count });
+            for (int i = 0; i < levels.Count; i++)
+            {
+                LevelEntry l = levels[i];
+                l.World = m_Worlds.Count - 1;
+                l.Number = i + 1;
+                m_Levels.Add(l);
+            }
+        }
+
+        /// <summary>Loads the first level of a world (wraps around), if it's open.</summary>
+        private void LoadWorld(int world)
+        {
+            world = (world % m_Worlds.Count + m_Worlds.Count) % m_Worlds.Count;
+            if (!TryLoadLevel(m_Worlds[world].First)) return;
+            Flash($"World {world + 1}: {m_Worlds[world].Name}", 2f);
+        }
+
+        private bool IsWorldComplete(int world)
+        {
+            WorldEntry w = m_Worlds[world];
+            for (int i = w.First; i < w.First + w.Count; i++)
+                if (!IsPassed(i)) return false;
+            return true;
+        }
+
+        // ------------------------------------------------------------------ unlocking (level by level, saved)
+
+        private bool IsPassed(int index) => m_Levels[index].Source != null && LevelProgress.IsPassed(m_Levels[index].Source.name);
+
+        /// <summary>Levels open one by one in play order (across worlds): a level is open once the one before it is passed.</summary>
+        private bool IsUnlocked(int index)
+        {
+            if (m_AllLevelsOpen || index <= 0 || m_Levels[index].AlwaysOpen) return true;
+            if (IsPassed(index)) return true;
+            int previous = index - 1;
+            return m_Levels[previous].AlwaysOpen || IsPassed(previous);
+        }
+
+        /// <summary>Where the player left off: the first level not passed yet (or the first level when all are).</summary>
+        private int FirstUnpassedLevel()
+        {
+            for (int i = 0; i < m_Levels.Count; i++)
+                if (!m_Levels[i].AlwaysOpen && !IsPassed(i)) return i;
+            return 0;
+        }
+
+        /// <summary>Loads a level (index wraps around) unless it's still locked.</summary>
+        private bool TryLoadLevel(int index)
+        {
+            index = (index % m_Levels.Count + m_Levels.Count) % m_Levels.Count;
+            if (!IsUnlocked(index))
+            {
+                Flash($"Locked: pass {LevelLabel(index - 1)} first", 2f);
+                return false;
+            }
+            LoadLevel(index);
+            return true;
+        }
+
+        private string LevelLabel(int index)
+        {
+            LevelEntry l = m_Levels[index];
+            return $"{l.World + 1}-{l.Number} {l.Name}";
+        }
 
         private void LoadLevel(int index)
         {
@@ -384,10 +560,22 @@ namespace Kris.Packing
         private void HandleInput()
         {
             Keyboard kb = Keyboard.current;
-            if (kb == null) return;
+            if (kb == null || m_Levels.Count == 0) return;
 
-            if (kb.nKey.wasPressedThisFrame) LoadLevel(m_LevelIndex + 1);
-            if (kb.bKey.wasPressedThisFrame) LoadLevel(m_LevelIndex - 1);
+            if (kb.mKey.wasPressedThisFrame) m_ShowMap = !m_ShowMap;
+            if (m_ShowMap)
+            {
+                // The map is a menu: only closing it works from the keyboard, levels are picked with the mouse.
+                if (kb.escapeKey.wasPressedThisFrame) m_ShowMap = false;
+                return;
+            }
+            if (kb.nKey.wasPressedThisFrame) TryLoadLevel(m_LevelIndex + 1);
+            if (kb.bKey.wasPressedThisFrame) TryLoadLevel(m_LevelIndex - 1);
+            if (kb.tabKey.wasPressedThisFrame)
+            {
+                bool back = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+                LoadWorld(m_Levels[m_LevelIndex].World + (back ? -1 : 1));
+            }
             if (m_Board == null) return;
             if (kb.hKey.wasPressedThisFrame) m_ShowHelp = !m_ShowHelp;
             if (kb.leftBracketKey.wasPressedThisFrame) m_CameraTurns--;
@@ -573,6 +761,8 @@ namespace Kris.Packing
             {
                 m_Phase = Phase.StressResult;
                 m_ResultTime = Time.time;
+                if (m_Stress.Passed && m_Levels[m_LevelIndex].Source != null)
+                    LevelProgress.MarkPassed(m_Levels[m_LevelIndex].Source.name);
                 foreach (StressCell c in m_Stress.Cells) ShowDamage(c);
             }
 
@@ -589,9 +779,16 @@ namespace Kris.Packing
 
                 if (m_Stress.Passed && Time.time - m_ResultTime >= m_NextLevelDelay)
                 {
+                    LevelEntry done = m_Levels[m_LevelIndex];
+                    bool lastInWorld = done.Number == m_Worlds[done.World].Count;
                     bool lastLevel = m_LevelIndex == m_Levels.Count - 1;
                     LoadLevel(m_LevelIndex + 1);
-                    if (lastLevel) Flash("All levels delivered! Starting over.", 3f);
+                    if (lastLevel) Flash("All worlds delivered! Starting over.", 3f);
+                    else if (lastInWorld)
+                    {
+                        int next = done.World + 1;
+                        Flash($"World {done.World + 1} delivered! On to world {next + 1}: {m_Worlds[next].Name}", 3f);
+                    }
                 }
             }
         }
@@ -711,28 +908,83 @@ namespace Kris.Packing
             return string.Join(", ", parts);
         }
 
+        /// <summary>A menu of all worlds and their levels. Click a level to play it; done levels get a check mark.</summary>
+        private void DrawWorldMap(GUIStyle box)
+        {
+            const float width = 560f;
+            float height = Mathf.Min(Screen.height - 40f, 640f);
+            var area = new Rect(Screen.width / 2f - width / 2f, 20f, width, height);
+            GUI.Box(area, GUIContent.none, box);
+            GUILayout.BeginArea(new Rect(area.x + 12, area.y + 10, area.width - 24, area.height - 20));
+            var title = new GUIStyle(GUI.skin.label) { fontSize = 20, richText = true };
+            var label = new GUIStyle(GUI.skin.label) { fontSize = 14, richText = true, wordWrap = true };
+            var button = new GUIStyle(GUI.skin.button) { fontSize = 14, alignment = TextAnchor.MiddleLeft, richText = true };
+            GUILayout.Label("<b>World map</b>", title);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Click an open level to play it.   M or Esc: close", label);
+            if (GUILayout.Button("Reset progress", GUILayout.Width(130)))
+            {
+                LevelProgress.ResetAll();
+                Flash("Progress reset: only the first level is open", 2f);
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.Space(6);
+            m_MapScroll = GUILayout.BeginScrollView(m_MapScroll);
+            for (int w = 0; w < m_Worlds.Count; w++)
+            {
+                WorldEntry world = m_Worlds[w];
+                GUILayout.Space(8);
+                GUILayout.Label($"<b>World {w + 1}: {world.Name}</b>{(IsWorldComplete(w) ? "   <color=#7CFC00>delivered</color>" : "")}", title);
+                if (!string.IsNullOrWhiteSpace(world.Description)) GUILayout.Label(world.Description, label);
+                for (int i = world.First; i < world.First + world.Count; i++)
+                {
+                    LevelEntry l = m_Levels[i];
+                    bool open = IsUnlocked(i);
+                    string mark = IsPassed(i) ? "<color=#7CFC00>\u2713</color>" : "   ";
+                    string current = i == m_LevelIndex ? "   <i>(playing)</i>" : "";
+                    GUI.enabled = open;
+                    if (GUILayout.Button($"{mark}  {w + 1}-{l.Number}   {(open ? l.Name : "<color=#999999>locked</color>")}{current}", button, GUILayout.Height(28)))
+                    {
+                        m_ShowMap = false;
+                        LoadLevel(i);
+                    }
+                    GUI.enabled = true;
+                }
+            }
+            GUILayout.EndScrollView();
+            GUILayout.EndArea();
+        }
+
         private void OnGUI()
         {
             var box = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 14, wordWrap = true, richText = true };
             box.padding = new RectOffset(10, 10, 8, 8);
 
-            if (m_Error != null)
+            if (m_Error != null && !m_ShowMap)
             {
-                GUI.Box(new Rect(10, 10, 520, 60), m_Error + "\n[N] next level   [B] previous level", box);
+                GUI.Box(new Rect(10, 10, 520, 60), m_Error + (m_Levels.Count > 0 ? "\n[N] next level   [B] previous level   [M] world map" : ""), box);
+                return;
+            }
+            if (m_Levels.Count == 0) return;
+            if (m_ShowMap)
+            {
+                DrawWorldMap(box);
                 return;
             }
             if (m_Board == null) return;
 
             LevelEntry level = m_Levels[m_LevelIndex];
+            WorldEntry world = m_Worlds[level.World];
             string status =
-                $"<b>{level.Name}</b>   ({m_LevelIndex + 1}/{m_Levels.Count})\n" +
+                $"<b>World {level.World + 1}: {world.Name}</b>   level {level.Number}/{world.Count}\n" +
+                $"<b>{level.Name}</b>\n" +
                 $"{level.Hint}\n\n" +
                 $"Packed: {m_Board.PackedCount}/{m_Board.Products.Count}    Steps: {m_Board.Moves}    Pushes: {m_Board.Pushes}\n" +
                 $"Products: {ProductList()}\n" +
                 $"Chain push [C]: {OnOff(m_Rules.ChainPush)}    Carry stack [V]: {OnOff(m_Rules.CarryStack)}\n" +
                 $"Gravity [G]: {OnOff(m_Rules.Gravity)}    Climbing [T]: {OnOff(m_Rules.AllowClimb)}    Lifting [L]: {OnOff(m_Rules.AllowLift)}\n" +
                 (m_Board.Held >= 0 ? $"Holding product {m_Board.Products[m_Board.Held].Symbol}" : "Hands free");
-            GUI.Box(new Rect(10, 10, 470, 195), status, box);
+            GUI.Box(new Rect(10, 10, 470, 215), status, box);
 
             if (m_ShowHelp)
             {
@@ -744,8 +996,9 @@ namespace Kris.Packing
                     "Enter   run the stress test\n" +
                     "Z or Backspace   undo      R   reset\n" +
                     "N / B   next / previous level\n" +
+                    "Tab / Shift+Tab   next / previous world      M   world map\n" +
                     "[ / ]   turn camera      H   hide help";
-                GUI.Box(new Rect(10, 212, 470, 158), help, box);
+                GUI.Box(new Rect(10, 232, 470, 176), help, box);
 
                 const string legend =
                     "<b>Product types</b>\n" +
@@ -755,7 +1008,7 @@ namespace Kris.Packing
                     "<color=#999AA3>Tools</color>   heavy, pointy\n" +
                     "<color=#F57314>Spices</color>   light\n" +
                     "<color=#888888>Container</color>   cup: catches a spill right above it";
-                GUI.Box(new Rect(10, 378, 470, 140), legend, box);
+                GUI.Box(new Rect(10, 416, 470, 140), legend, box);
             }
 
             var big = new GUIStyle(GUI.skin.box) { fontSize = 20, alignment = TextAnchor.MiddleCenter, wordWrap = true, richText = true };

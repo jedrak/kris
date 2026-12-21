@@ -1,0 +1,20 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 83da49f6ee964020965ec40e03aa81df, type: 3}
+  m_Name: World2_GoingUp
+  m_EditorClassIdentifier: 
+  Title: "Going up"
+  Description: "Counters, climbing and lifting: fill the bag layer by layer."
+  Levels:
+  - {fileID: 11400000, guid: 34b4b3e7efa448f19a9cad2bb09385b9, type: 2}
+  - {fileID: 11400000, guid: d1cd53c6ca4041caaaa88eec544be634, type: 2}
+  - {fileID: 11400000, guid: 7f3a7f1a821c4205968c6fc8dc629b80, type: 2}

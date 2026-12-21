@@ -473,3 +473,4 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 374d9fdc91c942cab634576b7b6c4194, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  m_Campaign: {fileID: 11400000, guid: f5165cbdcda8480cb41a74e0ed8c2401, type: 2}

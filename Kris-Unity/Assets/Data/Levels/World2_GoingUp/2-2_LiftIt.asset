@@ -1,0 +1,18 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2db2509b148d3904eb0a9d5dd438428c, type: 3}
+  m_Name: 2-2_LiftIt
+  m_EditorClassIdentifier: 
+  Title: "Lift it"
+  Hint: "Space lifts the product in front of you. Heavy milk would squash the eggs, so the eggs go on top."
+  Size: {x: 10, y: 7, z: 4}
+  Content: "@A=milk B=eggs\n..........\n.p........\n..AA......\n..AA...tt.\n..BB...tt.\n..BB......\n..........\n---\n..........\n..........\n..........\n.......tt.\n.......tt.\n..........\n..........\n---\n..........\n..........\n..........\n..........\n..........\n..........\n..........\n\n---\n..........\n..........\n..........\n..........\n..........\n..........\n..........\n"
