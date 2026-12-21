@@ -30,6 +30,8 @@ namespace Kris.Packing
     ///   'A'..'Z' (except 'P')  a product cell outside the bag. Touching cells (also across layers) with
     ///             the same letter form one product.
     ///   'a'..'z' (except 'p', 't')  a product cell that starts inside the bag (same product as its upper-case letter).
+    /// Lines starting with '@' set product types by letter, e.g. "@A=eggs B=milk C=container".
+    /// Types: flour, eggs, milk, tools, spices, container. A letter with no type is flour.
     /// </summary>
     public sealed class PackingBoard
     {
@@ -83,9 +85,14 @@ namespace Kris.Packing
 
             var layers = new List<List<string>>();
             var current = new List<string>();
+            var types = new Dictionary<char, ProductType>();
             foreach (string raw in text.Replace("\r", string.Empty).Split('\n'))
             {
-                if (raw.TrimStart().StartsWith("---"))
+                if (raw.TrimStart().StartsWith("@"))
+                {
+                    ParseTypes(raw.TrimStart().Substring(1), types);
+                }
+                else if (raw.TrimStart().StartsWith("---"))
                 {
                     layers.Add(current);
                     current = new List<string>();
@@ -168,7 +175,7 @@ namespace Kris.Packing
                         stack.Push(n);
                     }
                 }
-                board.AddProduct(c, cells);
+                board.AddProduct(c, types.TryGetValue(c, out ProductType type) ? type : ProductType.Flour, cells);
             }
 
             board.Settle(new List<int>());
@@ -176,9 +183,23 @@ namespace Kris.Packing
             return board;
         }
 
-        private void AddProduct(char symbol, List<Int3> cells)
+        /// <summary>Reads "A=eggs B=milk" (commas also work as separators).</summary>
+        private static void ParseTypes(string line, Dictionary<char, ProductType> types)
         {
-            var product = new Product(m_Products.Count, symbol, cells);
+            foreach (string token in line.Split(new[] { ' ', ',', '\t', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] parts = token.Split('=');
+                if (parts.Length != 2 || parts[0].Length != 1 || !char.IsLetter(parts[0][0]))
+                    throw new FormatException($"Can't read product type \"{token}\". Write it like A=eggs.");
+                if (!ProductTypes.TryParse(parts[1], out ProductType type))
+                    throw new FormatException($"Unknown product type \"{parts[1]}\". Use flour, eggs, milk, tools, spices or container.");
+                types[char.ToUpperInvariant(parts[0][0])] = type;
+            }
+        }
+
+        private void AddProduct(char symbol, ProductType type, List<Int3> cells)
+        {
+            var product = new Product(m_Products.Count, symbol, type, cells);
             m_Products.Add(product);
             foreach (Int3 c in cells) m_Occupancy[c.X, c.Y, c.Z] = product.Id;
         }

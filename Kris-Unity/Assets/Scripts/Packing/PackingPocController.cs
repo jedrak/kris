@@ -10,7 +10,11 @@ namespace Kris.Packing
     ///
     /// Drop it on an empty GameObject in an empty scene and press Play. It builds everything it needs
     /// (camera, light, meshes) from code, so it has no prefab or scene dependencies.
-    /// All game rules live in PackingBoard; this class only draws the board and reads input.
+    /// All game rules live in PackingBoard and StressTest; this class only draws the board and reads input.
+    ///
+    /// Enter runs the stress test: products break into single cells that fall with gravity, then the
+    /// product types interact (see StressTest). A pass loads the next level; after a fail, Esc, Z or
+    /// Backspace go back to packing as it was before the test.
     /// </summary>
     public class PackingPocController : MonoBehaviour
     {
@@ -29,6 +33,10 @@ namespace Kris.Packing
         [SerializeField] private float m_MoveSpeed = 10f; // cells per second
         [SerializeField] private float m_RepeatDelay = 0.22f;
         [SerializeField] private float m_RepeatInterval = 0.12f;
+        [Tooltip("Seconds per level a cell falls in the stress test.")]
+        [SerializeField] private float m_StressTickTime = 0.12f;
+        [Tooltip("Seconds the stress test result stays up before the next level loads.")]
+        [SerializeField] private float m_NextLevelDelay = 2.5f;
 
         [Header("Camera")]
         [SerializeField] private float m_CameraPitch = 35f;
@@ -39,16 +47,23 @@ namespace Kris.Packing
         [SerializeField] private Color m_BagFloorColor = new Color(0.85f, 0.55f, 0.20f);
         [SerializeField] private Color m_BagPackedColor = new Color(0.30f, 0.80f, 0.40f);
         [SerializeField] private Color m_BagFrameColor = new Color(1.00f, 0.75f, 0.35f);
-        [SerializeField] private Color m_BlockColor = new Color(0.45f, 0.47f, 0.50f);
+        [SerializeField] private Color m_BlockColor = new Color(0.30f, 0.27f, 0.40f);
         [SerializeField] private Color m_CourierColor = new Color(0.95f, 0.95f, 0.98f);
         [SerializeField] private Color m_CourierAccentColor = new Color(0.15f, 0.75f, 0.95f);
         [SerializeField] private Color m_BackgroundColor = new Color(0.05f, 0.06f, 0.12f);
-        [SerializeField] private Color[] m_ProductColors =
-        {
-            new Color(0.90f, 0.30f, 0.30f), new Color(0.30f, 0.60f, 0.95f), new Color(0.95f, 0.85f, 0.25f),
-            new Color(0.60f, 0.40f, 0.90f), new Color(0.30f, 0.85f, 0.75f), new Color(0.95f, 0.50f, 0.80f),
-            new Color(0.55f, 0.80f, 0.30f), new Color(0.95f, 0.60f, 0.25f),
-        };
+
+        [Header("Product type colours")]
+        [SerializeField] private Color m_FlourColor = new Color(0.98f, 0.86f, 0.25f);
+        [SerializeField] private Color m_EggsColor = new Color(0.92f, 0.82f, 0.66f);
+        [SerializeField] private Color m_MilkColor = new Color(0.97f, 0.97f, 0.97f);
+        [SerializeField] private Color m_ToolsColor = new Color(0.58f, 0.60f, 0.64f);
+        [SerializeField] private Color m_SpicesColor = new Color(0.96f, 0.45f, 0.08f);
+        [SerializeField] private Color m_ContainerColor = new Color(0.07f, 0.07f, 0.08f);
+        [Tooltip("Products of the same type get slightly different shades, so neighbours can be told apart.")]
+        [SerializeField, Range(0f, 0.3f)] private float m_ShadeVariation = 0.12f;
+        [SerializeField] private Color m_WetColor = new Color(0.25f, 0.40f, 0.80f);
+        [SerializeField] private Color m_SoggyFlourColor = new Color(0.45f, 0.38f, 0.28f);
+        [SerializeField] private Color m_RuinedFlashColor = new Color(1.00f, 0.15f, 0.15f);
 
         private struct LevelEntry
         {
@@ -62,6 +77,23 @@ namespace Kris.Packing
             public Transform Root;
             public Int3 Anchor;          // Cells[0] when the view was built
             public Vector3 Position;     // animated offset from the anchor
+            public readonly List<CellView> Cells = new List<CellView>(); // same order as Product.Cells
+        }
+
+        private class CellView
+        {
+            public Transform Transform;
+            public Renderer[] Renderers;
+            public Color Color;
+        }
+
+        private enum Phase
+        {
+            Packing,
+            /// <summary>Cells are falling.</summary>
+            StressFalling,
+            /// <summary>The result is on screen.</summary>
+            StressResult,
         }
 
         private const float CellScale = 0.92f;
@@ -79,6 +111,11 @@ namespace Kris.Packing
         private string m_Flash;
         private float m_FlashUntil;
         private bool m_ShowHelp = true;
+
+        private Phase m_Phase = Phase.Packing;
+        private StressTestResult m_Stress;
+        private float m_StressStart;
+        private float m_ResultTime;
 
         private Transform m_Root;
         private Transform m_Courier;
@@ -121,7 +158,11 @@ namespace Kris.Packing
         {
             if (m_Board != null) m_Board.Rules = m_Rules; // so Inspector changes apply immediately
             HandleInput();
-            if (m_Board != null) Animate();
+            if (m_Board != null)
+            {
+                if (m_Phase == Phase.Packing) Animate();
+                else AnimateStressTest();
+            }
             UpdateCamera();
         }
 
@@ -131,6 +172,8 @@ namespace Kris.Packing
         {
             m_LevelIndex = (index % m_Levels.Count + m_Levels.Count) % m_Levels.Count;
             m_Error = null;
+            m_Phase = Phase.Packing;
+            m_Stress = null;
             try
             {
                 m_Board = PackingBoard.Parse(m_Levels[m_LevelIndex].Text, m_Rules);
@@ -203,9 +246,11 @@ namespace Kris.Packing
                     Anchor = p.Cells[0],
                 };
                 view.Root.SetParent(m_Root, false);
-                Color color = m_ProductColors[i % m_ProductColors.Length];
+                Color color = ProductColor(p);
                 foreach (Int3 c in p.Cells)
-                    CreateCube("Cell", view.Root, ToWorld(c), Vector3.one * CellScale, color);
+                    view.Cells.Add(p.Type == ProductType.Container
+                        ? CreateCup(view.Root, ToWorld(c), color)
+                        : CreateCellCube(view.Root, ToWorld(c), color));
                 m_ProductViews.Add(view);
             }
 
@@ -235,6 +280,57 @@ namespace Kris.Packing
             m_CourierRotation = FacingRotation(m_Board.Facing);
             m_Courier.localPosition = m_CourierPosition;
             m_Courier.localRotation = m_CourierRotation;
+        }
+
+        private Color TypeColor(ProductType type)
+        {
+            switch (type)
+            {
+                case ProductType.Eggs: return m_EggsColor;
+                case ProductType.Milk: return m_MilkColor;
+                case ProductType.Tools: return m_ToolsColor;
+                case ProductType.Spices: return m_SpicesColor;
+                case ProductType.Container: return m_ContainerColor;
+                default: return m_FlourColor;
+            }
+        }
+
+        /// <summary>The type's colour, a bit lighter or darker per product so touching products stay distinct.</summary>
+        private Color ProductColor(Product p)
+        {
+            Color baseColor = TypeColor(p.Type);
+            float shade = ((p.Id * 7) % 5 - 2) / 2f * m_ShadeVariation; // -v .. +v
+            Color.RGBToHSV(baseColor, out float h, out float sat, out float v);
+            if (v > 0.85f) return Color.HSVToRGB(h, sat, v - Mathf.Abs(shade)); // already very bright: only darken
+            if (v < 0.15f) return Color.HSVToRGB(h, sat, v + Mathf.Abs(shade)); // very dark: only lighten
+            return Color.HSVToRGB(h, sat, Mathf.Clamp01(v + shade));
+        }
+
+        private CellView CreateCellCube(Transform parent, Vector3 localPos, Color color)
+        {
+            Renderer r = CreateCube("Cell", parent, localPos, Vector3.one * CellScale, color);
+            return new CellView { Transform = r.transform, Renderers = new[] { r }, Color = color };
+        }
+
+        /// <summary>A container cell looks like a cup: a floor and four walls, open at the top.</summary>
+        private CellView CreateCup(Transform parent, Vector3 localPos, Color color)
+        {
+            var root = new GameObject("Cup").transform;
+            root.SetParent(parent, false);
+            root.localPosition = localPos;
+            const float s = CellScale;
+            const float wall = 0.09f;
+            float h = s * 0.85f;
+            float bottom = -s / 2f;
+            var parts = new List<Renderer>
+            {
+                CreateCube("Floor", root, new Vector3(0f, bottom + wall / 2f, 0f), new Vector3(s * 0.8f, wall, s * 0.8f), color),
+                CreateCube("Wall", root, new Vector3(-(s - wall) / 2f * 0.85f, bottom + h / 2f, 0f), new Vector3(wall, h, s * 0.85f), color),
+                CreateCube("Wall", root, new Vector3((s - wall) / 2f * 0.85f, bottom + h / 2f, 0f), new Vector3(wall, h, s * 0.85f), color),
+                CreateCube("Wall", root, new Vector3(0f, bottom + h / 2f, -(s - wall) / 2f * 0.85f), new Vector3(s * 0.85f, h, wall), color),
+                CreateCube("Wall", root, new Vector3(0f, bottom + h / 2f, (s - wall) / 2f * 0.85f), new Vector3(s * 0.85f, h, wall), color),
+            };
+            return new CellView { Transform = root, Renderers = parts.ToArray(), Color = color };
         }
 
         private void CreateWireBox(Vector3 min, Vector3 max, Color color)
@@ -293,6 +389,24 @@ namespace Kris.Packing
             if (kb.nKey.wasPressedThisFrame) LoadLevel(m_LevelIndex + 1);
             if (kb.bKey.wasPressedThisFrame) LoadLevel(m_LevelIndex - 1);
             if (m_Board == null) return;
+            if (kb.hKey.wasPressedThisFrame) m_ShowHelp = !m_ShowHelp;
+            if (kb.leftBracketKey.wasPressedThisFrame) m_CameraTurns--;
+            if (kb.rightBracketKey.wasPressedThisFrame) m_CameraTurns++;
+
+            // Stress test: no packing until it's over.
+            if (m_Phase != Phase.Packing)
+            {
+                if (kb.rKey.wasPressedThisFrame) { LoadLevel(m_LevelIndex); Flash("Level reset"); }
+                else if (m_Phase == Phase.StressResult && !m_Stress.Passed &&
+                         (kb.escapeKey.wasPressedThisFrame || kb.zKey.wasPressedThisFrame || kb.backspaceKey.wasPressedThisFrame))
+                    EndStressTest();
+                return;
+            }
+            if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame)
+            {
+                StartStressTest();
+                return;
+            }
 
             if (kb.zKey.wasPressedThisFrame || kb.backspaceKey.wasPressedThisFrame)
                 Flash(m_Board.Undo() ? "Undo" : "Nothing to undo");
@@ -327,10 +441,6 @@ namespace Kris.Packing
                 Flash("Climbing " + OnOff(m_Rules.AllowClimb));
             }
 
-            // View
-            if (kb.leftBracketKey.wasPressedThisFrame) m_CameraTurns--;
-            if (kb.rightBracketKey.wasPressedThisFrame) m_CameraTurns++;
-            if (kb.hKey.wasPressedThisFrame) m_ShowHelp = !m_ShowHelp;
 
             // Lift / put down
             if (kb.spaceKey.wasPressedThisFrame || kb.eKey.wasPressedThisFrame)
@@ -346,7 +456,7 @@ namespace Kris.Packing
                 }
                 else if (!wasPacked && m_Board.AllPacked)
                 {
-                    Flash("All products packed! The stress test would run now.", 4f);
+                    Flash("All products packed! Press Enter to run the stress test.", 4f);
                 }
             }
 
@@ -383,7 +493,7 @@ namespace Kris.Packing
             }
             else if (!wasPacked && m_Board.AllPacked)
             {
-                Flash("All products packed! The stress test would run now.", 4f);
+                Flash("All products packed! Press Enter to run the stress test.", 4f);
             }
         }
 
@@ -410,6 +520,98 @@ namespace Kris.Packing
         {
             m_Flash = text;
             m_FlashUntil = Time.time + seconds;
+        }
+
+        // ------------------------------------------------------------------ stress test
+
+        private void StartStressTest()
+        {
+            m_Stress = StressTest.Run(m_Board);
+            m_Phase = Phase.StressFalling;
+            m_StressStart = Time.time;
+            m_HeldKey = Key.None;
+
+            // Products break apart: every cell moves on its own from now on.
+            for (int i = 0; i < m_ProductViews.Count; i++)
+            {
+                ProductView v = m_ProductViews[i];
+                v.Position = ToWorld(m_Board.Products[i].Cells[0] - v.Anchor);
+                v.Root.localPosition = v.Position;
+                foreach (CellView c in v.Cells)
+                {
+                    c.Transform.SetParent(m_Root, true);
+                    foreach (Renderer r in c.Renderers) r.material = new Material(r.sharedMaterial); // own colour per cell
+                }
+            }
+        }
+
+        /// <summary>Back to packing, as it was before the test. The board never changed; only the view did.</summary>
+        private void EndStressTest()
+        {
+            m_Phase = Phase.Packing;
+            m_Stress = null;
+            BuildView();
+            Flash("Back to packing");
+        }
+
+        private CellView ViewOf(StressCell c) => m_ProductViews[c.ProductId].Cells[c.CellIndex];
+
+        private void AnimateStressTest()
+        {
+            if (m_Stress == null) return;
+            float ticks = (Time.time - m_StressStart) / Mathf.Max(0.01f, m_StressTickTime);
+            foreach (StressCell c in m_Stress.Cells)
+            {
+                int last = c.Path.Count - 1;
+                int a = Mathf.Min(Mathf.FloorToInt(ticks), last);
+                int b = Mathf.Min(a + 1, last);
+                float t = Mathf.Clamp01(ticks - a);
+                ViewOf(c).Transform.localPosition = Vector3.Lerp(ToWorld(c.Path[a]), ToWorld(c.Path[b]), t * t); // speeds up as it falls
+            }
+
+            if (m_Phase == Phase.StressFalling && ticks >= m_Stress.Ticks + 1f)
+            {
+                m_Phase = Phase.StressResult;
+                m_ResultTime = Time.time;
+                foreach (StressCell c in m_Stress.Cells) ShowDamage(c);
+            }
+
+            if (m_Phase == Phase.StressResult)
+            {
+                // Ruined cells blink red.
+                float blink = Mathf.PingPong((Time.time - m_ResultTime) * 2f, 1f);
+                foreach (StressCell c in m_Stress.Cells)
+                {
+                    if (!c.Ruined) continue;
+                    CellView v = ViewOf(c);
+                    foreach (Renderer r in v.Renderers) r.material.color = Color.Lerp(v.Color, m_RuinedFlashColor, blink * 0.7f);
+                }
+
+                if (m_Stress.Passed && Time.time - m_ResultTime >= m_NextLevelDelay)
+                {
+                    bool lastLevel = m_LevelIndex == m_Levels.Count - 1;
+                    LoadLevel(m_LevelIndex + 1);
+                    if (lastLevel) Flash("All levels delivered! Starting over.", 3f);
+                }
+            }
+        }
+
+        /// <summary>Wet cells darken (flour goes soggy), broken eggs and milk are flattened.</summary>
+        private void ShowDamage(StressCell c)
+        {
+            CellView v = ViewOf(c);
+            Color color = v.Color;
+            if ((c.Damage & CellDamage.Wet) != 0)
+                color = c.Type == ProductType.Flour ? m_SoggyFlourColor : Color.Lerp(color, m_WetColor, 0.35f);
+            if (c.Broken)
+            {
+                Vector3 scale = v.Transform.localScale;
+                v.Transform.localScale = new Vector3(scale.x * 1.08f, scale.y * 0.3f, scale.z * 1.08f);
+                v.Transform.localPosition += Vector3.down * (CellScale * 0.35f);
+                color = Color.Lerp(color, m_WetColor, 0.15f);
+            }
+            v.Color = color;
+            foreach (Renderer r in v.Renderers) r.material.color = color;
         }
 
         // ------------------------------------------------------------------ animation
@@ -502,6 +704,13 @@ namespace Kris.Packing
 
         private static string OnOff(bool value) => value ? "ON" : "OFF";
 
+        private string ProductList()
+        {
+            var parts = new List<string>();
+            foreach (Product p in m_Board.Products) parts.Add($"{p.Symbol} {p.Type.ToString().ToLowerInvariant()}");
+            return string.Join(", ", parts);
+        }
+
         private void OnGUI()
         {
             var box = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 14, wordWrap = true, richText = true };
@@ -519,10 +728,11 @@ namespace Kris.Packing
                 $"<b>{level.Name}</b>   ({m_LevelIndex + 1}/{m_Levels.Count})\n" +
                 $"{level.Hint}\n\n" +
                 $"Packed: {m_Board.PackedCount}/{m_Board.Products.Count}    Steps: {m_Board.Moves}    Pushes: {m_Board.Pushes}\n" +
+                $"Products: {ProductList()}\n" +
                 $"Chain push [C]: {OnOff(m_Rules.ChainPush)}    Carry stack [V]: {OnOff(m_Rules.CarryStack)}\n" +
                 $"Gravity [G]: {OnOff(m_Rules.Gravity)}    Climbing [T]: {OnOff(m_Rules.AllowClimb)}    Lifting [L]: {OnOff(m_Rules.AllowLift)}\n" +
                 (m_Board.Held >= 0 ? $"Holding product {m_Board.Products[m_Board.Held].Symbol}" : "Hands free");
-            GUI.Box(new Rect(10, 10, 470, 175), status, box);
+            GUI.Box(new Rect(10, 10, 470, 195), status, box);
 
             if (m_ShowHelp)
             {
@@ -531,16 +741,40 @@ namespace Kris.Packing
                     "WASD or arrows   walk (relative to the camera)\n" +
                     "Walk into a product to push it, into a step to climb it\n" +
                     "Space or E   lift the product in front / put it down in front\n" +
+                    "Enter   run the stress test\n" +
                     "Z or Backspace   undo      R   reset\n" +
                     "N / B   next / previous level\n" +
                     "[ / ]   turn camera      H   hide help";
-                GUI.Box(new Rect(10, 192, 470, 140), help, box);
+                GUI.Box(new Rect(10, 212, 470, 158), help, box);
+
+                const string legend =
+                    "<b>Product types</b>\n" +
+                    "<color=#FADB40>Flour</color>   heavy, ruined if wet\n" +
+                    "<color=#EBD1A8>Eggs</color>   squashed under anything heavy, then spill\n" +
+                    "<color=#FFFFFF>Milk</color>   heavy, pierced by tools, then spills\n" +
+                    "<color=#999AA3>Tools</color>   heavy, pointy\n" +
+                    "<color=#F57314>Spices</color>   light\n" +
+                    "<color=#888888>Container</color>   cup: catches a spill right above it";
+                GUI.Box(new Rect(10, 378, 470, 140), legend, box);
             }
 
-            if (m_Board.AllPacked || (m_Flash != null && Time.time < m_FlashUntil))
+            var big = new GUIStyle(GUI.skin.box) { fontSize = 20, alignment = TextAnchor.MiddleCenter, wordWrap = true, richText = true };
+            if (m_Phase != Phase.Packing)
             {
-                string msg = m_Board.AllPacked ? "All products packed! The stress test would run now." : m_Flash;
-                var big = new GUIStyle(GUI.skin.box) { fontSize = 20, alignment = TextAnchor.MiddleCenter };
+                string msg;
+                if (m_Phase == Phase.StressFalling) msg = "Stress test...";
+                else if (m_Stress.Passed)
+                    msg = "<b>Stress test passed!</b> Next level coming up." +
+                          (m_Stress.Notes.Count > 0 ? "\n" + string.Join("\n", m_Stress.Notes) : "");
+                else
+                    msg = "<b>Stress test failed</b>\n" + string.Join("\n", m_Stress.Problems) +
+                          "\n<size=15>Esc, Z or Backspace: back to packing      R: reset level</size>";
+                float h = 46 + 26 * (m_Phase == Phase.StressResult ? (m_Stress.Passed ? m_Stress.Notes.Count : m_Stress.Problems.Count + 1) : 0);
+                GUI.Box(new Rect(Screen.width / 2f - 300, Screen.height - h - 24, 600, h), msg, big);
+            }
+            else if (m_Board.AllPacked || (m_Flash != null && Time.time < m_FlashUntil))
+            {
+                string msg = m_Flash != null && Time.time < m_FlashUntil ? m_Flash : "All products packed! Press Enter to run the stress test.";
                 GUI.Box(new Rect(Screen.width / 2f - 280, Screen.height - 70, 560, 46), msg, big);
             }
         }

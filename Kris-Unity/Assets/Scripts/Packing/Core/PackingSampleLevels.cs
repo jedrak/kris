@@ -23,7 +23,7 @@ namespace Kris.Packing
             var air = new System.Text.StringBuilder();
             for (int i = start; i < lines.Length; i++)
             {
-                if (lines[i].Trim().Length == 0) continue;
+                if (lines[i].Trim().Length == 0 || lines[i].TrimStart().StartsWith("@")) continue;
                 foreach (char c in lines[i]) air.Append(c == ' ' ? ' ' : '.');
                 air.Append('\n');
             }
@@ -32,13 +32,16 @@ namespace Kris.Packing
             return result.ToString();
         }
 
+        /// <summary>Puts a product type line in front of a level, e.g. Typed("A=eggs B=milk", text).</summary>
+        public static string Typed(string types, string text) => "@" + types + "\n" + text;
+
         public static readonly Level[] All =
         {
             new Level
             {
                 Name = "1. Warm-up",
-                Hint = "Walk into the box to push it into the bag.",
-                Text = WithAir(
+                Hint = "Walk into the flour to push it into the bag, then press Enter to run the stress test.",
+                Text = Typed("A=flour", WithAir(
                     ".........\n" +
                     ".p.......\n" +
                     "...AA....\n" +
@@ -46,13 +49,13 @@ namespace Kris.Packing
                     ".........\n" +
                     "....tt...\n" +
                     "....tt...\n" +
-                    "........."),
+                    ".........")),
             },
             new Level
             {
                 Name = "2. Interlock",
                 Hint = "Two L-shaped products fill the bag exactly. Order matters.",
-                Text = WithAir(
+                Text = Typed("J=eggs L=spices", WithAir(
                     "............\n" +
                     ".p..........\n" +
                     "..JJJ...L...\n" +
@@ -61,13 +64,13 @@ namespace Kris.Packing
                     "............\n" +
                     "....tttt....\n" +
                     "....tttt....\n" +
-                    "............"),
+                    "............")),
             },
             new Level
             {
                 Name = "3. Off the counter",
-                Hint = "Walk into the grey counter to climb it, then push the box off into the bag.",
-                Text = WithAir(
+                Hint = "Walk into the counter to climb it, then push the eggs off into the bag, on top of the flour.",
+                Text = Typed("A=flour B=eggs", WithAir(
                     // bottom layer
                     "...........\n" +
                     ".p.........\n" +
@@ -84,13 +87,13 @@ namespace Kris.Packing
                     "......BBtt.\n" +
                     "...........\n" +
                     "...........\n" +
-                    "..........."),
+                    "...........")),
             },
             new Level
             {
                 Name = "4. Move the stack",
-                Hint = "Pushing the bottom product carries the one on top of it.",
-                Text = WithAir(
+                Hint = "Pushing the bottom product carries the one on top of it. In the stress test, overhangs break off and fall.",
+                Text = Typed("A=tools B=spices", WithAir(
                     // bottom layer
                     "...........\n" +
                     ".p.........\n" +
@@ -103,13 +106,13 @@ namespace Kris.Packing
                     "...........\n" +
                     "..BBB..ttt.\n" +
                     "....B..ttt.\n" +
-                    "..........."),
+                    "...........")),
             },
             new Level
             {
                 Name = "5. Lift it",
-                Hint = "Space lifts the product in front of you. Carry it to the bag and press Space again to put it on top.",
-                Text = WithAir(
+                Hint = "Space lifts the product in front of you. Heavy milk would squash the eggs, so the eggs go on top.",
+                Text = Typed("A=milk B=eggs", WithAir(
                     // bottom layer
                     "..........\n" +
                     ".p........\n" +
@@ -126,13 +129,13 @@ namespace Kris.Packing
                     ".......tt.\n" +
                     ".......tt.\n" +
                     "..........\n" +
-                    ".........."),
+                    "..........")),
             },
             new Level
             {
                 Name = "6. Full order",
                 Hint = "Fill the bottom of the bag first, then push the long products off the counter on top.",
-                Text = WithAir(
+                Text = Typed("J=flour L=container I=spices K=milk", WithAir(
                     // bottom layer
                     ".............\n" +
                     ".............\n" +
@@ -157,13 +160,13 @@ namespace Kris.Packing
                     ".............\n" +
                     ".............\n" +
                     ".............\n" +
-                    "............."),
+                    ".............")),
             },
             new Level
             {
                 Name = "7. Immovable block (preview)",
-                Hint = "The grey block can't be pushed. Pack around it.",
-                Text = WithAir(
+                Hint = "The block can't be pushed. Pack around it.",
+                Text = Typed("J=spices L=milk", WithAir(
                     "............\n" +
                     ".p..........\n" +
                     "..JJJ...L...\n" +
@@ -172,7 +175,34 @@ namespace Kris.Packing
                     "....ttt.....\n" +
                     "....t#t.....\n" +
                     "....ttt.....\n" +
-                    "............"),
+                    "............")),
+            },
+            new Level
+            {
+                Name = "8. Kitchen sink",
+                Hint = "One of each type. Heavy products squash eggs, tools pierce milk, spills ruin flour, a cup catches spills.",
+                Text = Typed("A=tools B=flour C=container D=spices E=eggs F=milk", WithAir(
+                    // bottom layer
+                    "...............\n" +
+                    ".p.............\n" +
+                    "...............\n" +
+                    "..A..B..C......\n" +
+                    "..A..B..C..ttt.\n" +
+                    "...........ttt.\n" +
+                    "..D..E..F......\n" +
+                    "..D..E..F......\n" +
+                    "...............\n" +
+                    "---\n" +
+                    // top layer of the bag
+                    "...............\n" +
+                    "...............\n" +
+                    "...............\n" +
+                    "...............\n" +
+                    "...........ttt.\n" +
+                    "...........ttt.\n" +
+                    "...............\n" +
+                    "...............\n" +
+                    "...............")),
             },
         };
     }

@@ -55,17 +55,62 @@ namespace Kris.Packing
         Block,
     }
 
+    /// <summary>
+    /// What a product is. It has nothing to do with the product's shape and changes nothing while packing;
+    /// it only matters in the stress test.
+    /// </summary>
+    public enum ProductType
+    {
+        /// <summary>Baseline product. Heavy. Goes bad if it gets wet.</summary>
+        Flour,
+        /// <summary>Squashed under a heavy product. Squashed eggs wet what's below them.</summary>
+        Eggs,
+        /// <summary>Heavy. Destroyed when it touches something pointy. Destroyed milk wets what's below it.</summary>
+        Milk,
+        /// <summary>Heavy and pointy.</summary>
+        Tools,
+        /// <summary>Light.</summary>
+        Spices,
+        /// <summary>A cup. Broken milk or eggs right above it spill into it, so they don't count as ruined.</summary>
+        Container,
+    }
+
+    public static class ProductTypes
+    {
+        public static bool IsHeavy(ProductType t) => t == ProductType.Flour || t == ProductType.Milk || t == ProductType.Tools;
+        public static bool IsPointy(ProductType t) => t == ProductType.Tools;
+        /// <summary>Spills when it breaks.</summary>
+        public static bool IsLiquid(ProductType t) => t == ProductType.Eggs || t == ProductType.Milk;
+
+        /// <summary>Reads a type name as written in level text ("flour", "eggs", "egg", "tool", ...).</summary>
+        public static bool TryParse(string text, out ProductType type)
+        {
+            switch (text.Trim().ToLowerInvariant())
+            {
+                case "flour": type = ProductType.Flour; return true;
+                case "egg": case "eggs": type = ProductType.Eggs; return true;
+                case "milk": type = ProductType.Milk; return true;
+                case "tool": case "tools": type = ProductType.Tools; return true;
+                case "spice": case "spices": type = ProductType.Spices; return true;
+                case "container": case "cup": type = ProductType.Container; return true;
+                default: type = ProductType.Flour; return false;
+            }
+        }
+    }
+
     /// <summary>A tetris-shaped product. Its cells are absolute grid coordinates.</summary>
     public sealed class Product
     {
         public int Id { get; }
         public char Symbol { get; }
+        public ProductType Type { get; }
         public List<Int3> Cells { get; }
 
-        public Product(int id, char symbol, IEnumerable<Int3> cells)
+        public Product(int id, char symbol, ProductType type, IEnumerable<Int3> cells)
         {
             Id = id;
             Symbol = symbol;
+            Type = type;
             Cells = new List<Int3>(cells);
         }
     }
