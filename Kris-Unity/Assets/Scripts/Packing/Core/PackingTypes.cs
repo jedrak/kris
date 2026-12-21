@@ -74,34 +74,43 @@ namespace Kris.Packing
     [Serializable]
     public class MoveRules
     {
-        /// <summary>A moved product pushes the products in its way, which push the ones in theirs, and so on.</summary>
+        /// <summary>A pushed product pushes the products in its way, which push the ones in theirs, and so on.</summary>
         public bool ChainPush = true;
 
-        /// <summary>Most products one move may push, not counting the moved one. 0 means no limit.</summary>
+        /// <summary>Most products one step may push. 0 means no limit. Products carried on top don't count.</summary>
         public int MaxPushedProducts = 0;
 
-        /// <summary>One key press slides the product until it hits something, instead of one cell.</summary>
-        public bool SlideUntilBlocked = false;
+        /// <summary>Pushing a product also moves every product stacked on top of it.</summary>
+        public bool CarryStack = true;
 
-        /// <summary>Products that aren't selected fall until something supports them.
-        /// The selected product is held in place, so it can be lifted and carried over the bag.</summary>
+        /// <summary>Products fall until something supports them.</summary>
         public bool Gravity = true;
 
-        /// <summary>Moving a product also moves every product stacked on top of it.</summary>
-        public bool CarryStack = true;
+        /// <summary>The courier can step up one level onto a product or block it can't push.</summary>
+        public bool AllowClimb = true;
     }
 
-    /// <summary>What happened on one move, so a view can animate it.</summary>
+    public enum MoveOutcome
+    {
+        Blocked,
+        Walked,
+        Pushed,
+        Climbed,
+    }
+
+    /// <summary>What happened on one step, so a view can react to it.</summary>
     public struct MoveReport
     {
-        public bool Success;
+        public MoveOutcome Outcome;
         public Int3 Direction;
-        /// <summary>How many single-cell steps were made (more than 1 only with SlideUntilBlocked).</summary>
-        public int Steps;
-        /// <summary>The selected product first, then every product it pushed or carried, then those that fell.</summary>
+        /// <summary>Products that were pushed or carried, then those that fell.</summary>
         public List<int> MovedProducts;
+        /// <summary>How many levels the courier fell after the step.</summary>
+        public int PlayerFall;
+
+        public bool Success => Outcome != MoveOutcome.Blocked;
 
         public static MoveReport Blocked(Int3 direction) =>
-            new MoveReport { Success = false, Direction = direction, MovedProducts = new List<int>() };
+            new MoveReport { Outcome = MoveOutcome.Blocked, Direction = direction, MovedProducts = new List<int>() };
     }
 }

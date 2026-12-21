@@ -6,7 +6,7 @@ namespace Kris.Packing
 {
     /// <summary>
     /// Proof of concept of the packing movement system: a 2.5D orthographic view of a cube-shaped bag,
-    /// where the player picks a product and slides it directly, Sokoban style.
+    /// where a courier walks around and pushes tetris-shaped products into it, Sokoban style.
     ///
     /// Drop it on an empty GameObject in an empty scene and press Play. It builds everything it needs
     /// (camera, light, meshes) from code, so it has no prefab or scene dependencies.
@@ -26,9 +26,9 @@ namespace Kris.Packing
         [SerializeField] private MoveRules m_Rules = new MoveRules();
 
         [Header("Feel")]
-        [SerializeField] private float m_MoveSpeed = 12f; // cells per second
-        [SerializeField] private float m_RepeatDelay = 0.25f;
-        [SerializeField] private float m_RepeatInterval = 0.09f;
+        [SerializeField] private float m_MoveSpeed = 10f; // cells per second
+        [SerializeField] private float m_RepeatDelay = 0.22f;
+        [SerializeField] private float m_RepeatInterval = 0.12f;
 
         [Header("Camera")]
         [SerializeField] private float m_CameraPitch = 35f;
@@ -40,6 +40,8 @@ namespace Kris.Packing
         [SerializeField] private Color m_BagPackedColor = new Color(0.30f, 0.80f, 0.40f);
         [SerializeField] private Color m_BagFrameColor = new Color(1.00f, 0.75f, 0.35f);
         [SerializeField] private Color m_BlockColor = new Color(0.45f, 0.47f, 0.50f);
+        [SerializeField] private Color m_CourierColor = new Color(0.95f, 0.95f, 0.98f);
+        [SerializeField] private Color m_CourierAccentColor = new Color(0.15f, 0.75f, 0.95f);
         [SerializeField] private Color m_BackgroundColor = new Color(0.05f, 0.06f, 0.12f);
         [SerializeField] private Color[] m_ProductColors =
         {
@@ -59,20 +61,16 @@ namespace Kris.Packing
         {
             public Transform Root;
             public Int3 Anchor;          // Cells[0] when the view was built
-            public Vector3 BasePosition; // animated position without the bump
-            public Material Material;    // one per product, so the selection highlight can change its colour
-            public Vector3 BumpDirection;
-            public float BumpTime = -1f;
-            public List<Renderer> Renderers = new List<Renderer>();
+            public Vector3 Position;     // animated offset from the anchor
         }
+
+        private const float CellScale = 0.92f;
 
         private readonly List<LevelEntry> m_Levels = new List<LevelEntry>();
         private readonly List<ProductView> m_ProductViews = new List<ProductView>();
-        private readonly Dictionary<Transform, int> m_ProductByRoot = new Dictionary<Transform, int>();
         private readonly Dictionary<Color, Material> m_Materials = new Dictionary<Color, Material>();
         private readonly List<Renderer> m_BagFloor = new List<Renderer>();
         private Material m_BagFloorMaterial;
-        private readonly List<Transform> m_Shadows = new List<Transform>();
 
         private PackingBoard m_Board;
         private int m_LevelIndex;
@@ -83,8 +81,15 @@ namespace Kris.Packing
         private bool m_ShowHelp = true;
 
         private Transform m_Root;
+        private Transform m_Courier;
+        private Vector3 m_CourierPosition;
+        private Quaternion m_CourierRotation = Quaternion.identity;
+        private Vector3 m_BumpDirection;
+        private float m_BumpTime = -1f;
         private Camera m_Camera;
         private Material m_BaseMaterial;
+        private bool m_CameraFitDirty = true;
+        private float m_CurrentYaw;
 
         // key repeat
         private Key m_HeldKey = Key.None;
@@ -93,7 +98,6 @@ namespace Kris.Packing
         private static readonly Key[] s_MoveKeys =
         {
             Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.LeftArrow, Key.DownArrow, Key.RightArrow,
-            Key.E, Key.Q, Key.PageUp, Key.PageDown,
         };
 
         // ------------------------------------------------------------------ lifecycle
@@ -117,7 +121,7 @@ namespace Kris.Packing
         {
             if (m_Board != null) m_Board.Rules = m_Rules; // so Inspector changes apply immediately
             HandleInput();
-            if (m_Board != null) AnimateProducts();
+            if (m_Board != null) Animate();
             UpdateCamera();
         }
 
@@ -143,11 +147,8 @@ namespace Kris.Packing
         private void BuildView()
         {
             if (m_Root != null) Destroy(m_Root.gameObject);
-            foreach (ProductView v in m_ProductViews) Destroy(v.Material);
             m_ProductViews.Clear();
-            m_ProductByRoot.Clear();
             m_BagFloor.Clear();
-            m_Shadows.Clear();
             if (m_BagFloorMaterial != null) Destroy(m_BagFloorMaterial);
             m_BagFloorMaterial = null;
             m_Root = new GameObject("Board").transform;
@@ -166,7 +167,7 @@ namespace Kris.Packing
                     bool bag = ground == Tile.Bag;
                     Renderer tile = CreateCube("Ground", m_Root,
                         new Vector3(x, -0.55f, z), new Vector3(0.96f, 0.1f, 0.96f),
-                        bag ? m_BagFloorColor : m_OpenFloorColor, collider: false);
+                        bag ? m_BagFloorColor : m_OpenFloorColor);
                     if (bag)
                     {
                         if (m_BagFloorMaterial == null) m_BagFloorMaterial = new Material(tile.sharedMaterial);
@@ -180,7 +181,7 @@ namespace Kris.Packing
                     var c = new Int3(x, y, z);
                     Tile t = m_Board.TileAt(c);
                     if (t == Tile.Block)
-                        CreateCube("Block", m_Root, ToWorld(c), Vector3.one * 0.98f, m_BlockColor, collider: false);
+                        CreateCube("Block", m_Root, ToWorld(c), Vector3.one * 0.98f, m_BlockColor);
                     if (t == Tile.Bag)
                     {
                         bagMin = Vector3.Min(bagMin, ToWorld(c));
@@ -204,17 +205,36 @@ namespace Kris.Packing
                 view.Root.SetParent(m_Root, false);
                 Color color = m_ProductColors[i % m_ProductColors.Length];
                 foreach (Int3 c in p.Cells)
-                {
-                    Renderer r = CreateCube("Cell", view.Root, ToWorld(c), Vector3.one * CellScale, color, collider: true);
-                    if (view.Material == null) view.Material = new Material(r.sharedMaterial);
-                    r.sharedMaterial = view.Material;
-                    view.Renderers.Add(r);
-                }
+                    CreateCube("Cell", view.Root, ToWorld(c), Vector3.one * CellScale, color);
                 m_ProductViews.Add(view);
-                m_ProductByRoot[view.Root] = i;
             }
 
+            BuildCourier();
             m_CameraFitDirty = true;
+        }
+
+        /// <summary>A simple courier: a body with a backpack (the delivery bag) and a visor showing where it faces.</summary>
+        private void BuildCourier()
+        {
+            m_Courier = new GameObject("Courier").transform;
+            m_Courier.SetParent(m_Root, false);
+
+            GameObject body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            body.name = "Body";
+            Destroy(body.GetComponent<Collider>());
+            body.transform.SetParent(m_Courier, false);
+            body.transform.localPosition = new Vector3(0f, -0.08f, 0f);
+            body.transform.localScale = new Vector3(0.55f, 0.42f, 0.55f);
+            Renderer bodyRenderer = body.GetComponent<Renderer>();
+            bodyRenderer.sharedMaterial = GetMaterial(bodyRenderer, m_CourierColor);
+
+            CreateCube("Visor", m_Courier, new Vector3(0f, 0.12f, 0.24f), new Vector3(0.36f, 0.14f, 0.12f), m_CourierAccentColor);
+            CreateCube("Backpack", m_Courier, new Vector3(0f, -0.02f, -0.3f), new Vector3(0.42f, 0.42f, 0.2f), m_BagFloorColor);
+
+            m_CourierPosition = ToWorld(m_Board.Player);
+            m_CourierRotation = FacingRotation(m_Board.Facing);
+            m_Courier.localPosition = m_CourierPosition;
+            m_Courier.localRotation = m_CourierRotation;
         }
 
         private void CreateWireBox(Vector3 min, Vector3 max, Color color)
@@ -228,21 +248,22 @@ namespace Kris.Packing
             for (int b = -1; b <= 1; b += 2)
             {
                 // edges along X, Y and Z
-                CreateCube("Edge", parent, center + new Vector3(0, a * size.y / 2, b * size.z / 2), new Vector3(size.x + t, t, t), color, false);
-                CreateCube("Edge", parent, center + new Vector3(a * size.x / 2, 0, b * size.z / 2), new Vector3(t, size.y + t, t), color, false);
-                CreateCube("Edge", parent, center + new Vector3(a * size.x / 2, b * size.y / 2, 0), new Vector3(t, t, size.z + t), color, false);
+                CreateCube("Edge", parent, center + new Vector3(0, a * size.y / 2, b * size.z / 2), new Vector3(size.x + t, t, t), color);
+                CreateCube("Edge", parent, center + new Vector3(a * size.x / 2, 0, b * size.z / 2), new Vector3(t, size.y + t, t), color);
+                CreateCube("Edge", parent, center + new Vector3(a * size.x / 2, b * size.y / 2, 0), new Vector3(t, t, size.z + t), color);
             }
         }
 
-        private const float CellScale = 0.92f;
-
         private static Vector3 ToWorld(Int3 c) => new Vector3(c.X, c.Y, c.Z);
 
-        private Renderer CreateCube(string name, Transform parent, Vector3 localPos, Vector3 scale, Color color, bool collider)
+        private static Quaternion FacingRotation(Int3 facing) =>
+            Quaternion.LookRotation(new Vector3(facing.X, 0f, facing.Z), Vector3.up);
+
+        private Renderer CreateCube(string name, Transform parent, Vector3 localPos, Vector3 scale, Color color)
         {
             GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
             go.name = name;
-            if (!collider) Destroy(go.GetComponent<Collider>());
+            Destroy(go.GetComponent<Collider>());
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
             go.transform.localScale = scale;
@@ -268,18 +289,11 @@ namespace Kris.Packing
         {
             Keyboard kb = Keyboard.current;
             if (kb == null) return;
-            bool shift = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
 
             if (kb.nKey.wasPressedThisFrame) LoadLevel(m_LevelIndex + 1);
             if (kb.bKey.wasPressedThisFrame) LoadLevel(m_LevelIndex - 1);
             if (m_Board == null) return;
 
-            // Selection
-            if (kb.tabKey.wasPressedThisFrame) SelectNext(shift ? -1 : 1);
-            Mouse mouse = Mouse.current;
-            if (mouse != null && mouse.leftButton.wasPressedThisFrame) SelectWithMouse(mouse.position.ReadValue());
-
-            // Board
             if (kb.zKey.wasPressedThisFrame || kb.backspaceKey.wasPressedThisFrame)
                 Flash(m_Board.Undo() ? "Undo" : "Nothing to undo");
             if (kb.rKey.wasPressedThisFrame) { m_Board.Reset(); Flash("Level reset"); }
@@ -288,24 +302,24 @@ namespace Kris.Packing
             if (kb.cKey.wasPressedThisFrame)
             {
                 m_Rules.ChainPush = !m_Rules.ChainPush;
-                Flash("Chain push " + (m_Rules.ChainPush ? "ON" : "OFF"));
+                Flash("Chain push " + OnOff(m_Rules.ChainPush));
             }
             if (kb.gKey.wasPressedThisFrame)
             {
                 m_Rules.Gravity = !m_Rules.Gravity;
                 m_Board.Rules = m_Rules;
                 if (m_Rules.Gravity) m_Board.ApplyGravity();
-                Flash("Gravity " + (m_Rules.Gravity ? "ON" : "OFF"));
+                Flash("Gravity " + OnOff(m_Rules.Gravity));
             }
             if (kb.vKey.wasPressedThisFrame)
             {
                 m_Rules.CarryStack = !m_Rules.CarryStack;
-                Flash("Carry stack " + (m_Rules.CarryStack ? "ON" : "OFF"));
+                Flash("Carry stack " + OnOff(m_Rules.CarryStack));
             }
-            if (kb.fKey.wasPressedThisFrame)
+            if (kb.tKey.wasPressedThisFrame)
             {
-                m_Rules.SlideUntilBlocked = !m_Rules.SlideUntilBlocked;
-                Flash("Slide until blocked " + (m_Rules.SlideUntilBlocked ? "ON" : "OFF"));
+                m_Rules.AllowClimb = !m_Rules.AllowClimb;
+                Flash("Climbing " + OnOff(m_Rules.AllowClimb));
             }
 
             // View
@@ -313,14 +327,14 @@ namespace Kris.Packing
             if (kb.rightBracketKey.wasPressedThisFrame) m_CameraTurns++;
             if (kb.hKey.wasPressedThisFrame) m_ShowHelp = !m_ShowHelp;
 
-            // Movement with key repeat
+            // Walking with key repeat
             foreach (Key key in s_MoveKeys)
             {
                 if (kb[key].wasPressedThisFrame)
                 {
                     m_HeldKey = key;
                     m_NextRepeat = Time.time + m_RepeatDelay;
-                    MoveSelected(key);
+                    Step(key);
                 }
             }
             if (m_HeldKey != Key.None)
@@ -329,40 +343,22 @@ namespace Kris.Packing
                 else if (Time.time >= m_NextRepeat)
                 {
                     m_NextRepeat = Time.time + m_RepeatInterval;
-                    MoveSelected(m_HeldKey);
+                    Step(m_HeldKey);
                 }
             }
         }
 
-        private void SelectNext(int step)
+        private void Step(Key key)
         {
-            int n = m_Board.Products.Count;
-            m_Board.SetActive(((m_Board.Active + step) % n + n) % n);
-        }
-
-        private void SelectWithMouse(Vector2 screenPos)
-        {
-            if (m_Camera == null) return;
-            Ray ray = m_Camera.ScreenPointToRay(screenPos);
-            if (Physics.Raycast(ray, out RaycastHit hit, 1000f) &&
-                hit.collider.transform.parent != null &&
-                m_ProductByRoot.TryGetValue(hit.collider.transform.parent, out int id))
-            {
-                m_Board.SetActive(id);
-            }
-        }
-
-        private void MoveSelected(Key key)
-        {
+            bool wasPacked = m_Board.AllPacked;
             Int3 dir = KeyToDirection(key);
             MoveReport report = m_Board.TryMove(dir);
             if (!report.Success)
             {
-                ProductView v = m_ProductViews[m_Board.Active];
-                v.BumpDirection = ToWorld(dir);
-                v.BumpTime = Time.time;
+                m_BumpDirection = ToWorld(dir);
+                m_BumpTime = Time.time;
             }
-            else if (m_Board.AllPacked)
+            else if (!wasPacked && m_Board.AllPacked)
             {
                 Flash("All products packed! The stress test would run now.", 4f);
             }
@@ -371,15 +367,7 @@ namespace Kris.Packing
         /// <summary>WASD moves relative to the camera, so "up" is always away from the viewer.</summary>
         private Int3 KeyToDirection(Key key)
         {
-            switch (key)
-            {
-                case Key.E:
-                case Key.PageUp: return Int3.Up;
-                case Key.Q:
-                case Key.PageDown: return Int3.Down;
-            }
-
-            float yaw = (CurrentYaw()) * Mathf.Deg2Rad;
+            float yaw = CurrentYaw() * Mathf.Deg2Rad;
             var forward = new Vector2(Mathf.Sin(yaw), Mathf.Cos(yaw)); // x, z
             var right = new Vector2(forward.y, -forward.x);
             Vector2 v;
@@ -403,70 +391,41 @@ namespace Kris.Packing
 
         // ------------------------------------------------------------------ animation
 
-        private void AnimateProducts()
+        private void Animate()
         {
-            bool allPacked = m_Board.AllPacked;
-            float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 6f);
+            float step = m_MoveSpeed * Time.deltaTime;
 
             for (int i = 0; i < m_ProductViews.Count; i++)
             {
                 ProductView v = m_ProductViews[i];
                 Vector3 target = ToWorld(m_Board.Products[i].Cells[0] - v.Anchor);
-                v.BasePosition = Vector3.MoveTowards(v.BasePosition, target, m_MoveSpeed * Time.deltaTime);
-                v.Root.localPosition = v.BasePosition + BumpOffset(v);
-
-                bool selected = i == m_Board.Active;
-                Vector3 cellScale = Vector3.one * (CellScale * (selected ? 1f + 0.05f * pulse : 1f));
-                foreach (Renderer r in v.Renderers) r.transform.localScale = cellScale;
-                Color baseColor = m_ProductColors[i % m_ProductColors.Length];
-                v.Material.color = selected ? Color.Lerp(baseColor, Color.white, 0.25f + 0.2f * pulse) : baseColor;
+                v.Position = Vector3.MoveTowards(v.Position, target, step);
+                v.Root.localPosition = v.Position;
             }
+
+            // Courier: move, turn, and a small hop while walking.
+            Vector3 courierTarget = ToWorld(m_Board.Player);
+            float distance = Vector3.Distance(m_CourierPosition, courierTarget);
+            m_CourierPosition = Vector3.MoveTowards(m_CourierPosition, courierTarget, step);
+            m_CourierRotation = Quaternion.RotateTowards(m_CourierRotation, FacingRotation(m_Board.Facing), 900f * Time.deltaTime);
+            float hop = distance > 0.01f ? 0.12f * Mathf.Sin(Mathf.Clamp01(distance) * Mathf.PI) : 0f;
+            m_Courier.localPosition = m_CourierPosition + Vector3.up * hop + BumpOffset();
+            m_Courier.localRotation = m_CourierRotation;
 
             if (m_BagFloorMaterial != null)
-                m_BagFloorMaterial.color = allPacked ? m_BagPackedColor : m_BagFloorColor;
-
-            UpdateShadow();
+                m_BagFloorMaterial.color = m_Board.AllPacked ? m_BagPackedColor : m_BagFloorColor;
         }
 
-        // Small knock back when a move is blocked.
-        private Vector3 BumpOffset(ProductView v)
+        // Small knock back when a step is blocked.
+        private Vector3 BumpOffset()
         {
             const float duration = 0.15f;
-            float t = (Time.time - v.BumpTime) / duration;
-            if (v.BumpTime < 0f || t < 0f || t > 1f) return Vector3.zero;
-            return v.BumpDirection * (0.15f * Mathf.Sin(t * Mathf.PI));
-        }
-
-        /// <summary>Dark squares on the ground under the selected product, so its position reads in 2.5D.</summary>
-        private void UpdateShadow()
-        {
-            if (m_ProductViews.Count == 0) return;
-            int active = m_Board.Active;
-            List<Int3> cells = m_Board.Products[active].Cells;
-            while (m_Shadows.Count < cells.Count)
-            {
-                Renderer r = CreateCube("Selection shadow", m_Root, Vector3.zero, new Vector3(0.9f, 0.02f, 0.9f), Color.black, false);
-                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                m_Shadows.Add(r.transform);
-            }
-            ProductView v = m_ProductViews[active];
-            Vector3 offset = v.BasePosition - ToWorld(m_Board.Products[active].Cells[0] - v.Anchor);
-            for (int i = 0; i < m_Shadows.Count; i++)
-            {
-                bool used = i < cells.Count;
-                m_Shadows[i].gameObject.SetActive(used);
-                if (used)
-                {
-                    Vector3 p = ToWorld(cells[i]) + offset;
-                    m_Shadows[i].localPosition = new Vector3(p.x, -0.49f, p.z);
-                }
-            }
+            float t = (Time.time - m_BumpTime) / duration;
+            if (m_BumpTime < 0f || t < 0f || t > 1f) return Vector3.zero;
+            return m_BumpDirection * (0.12f * Mathf.Sin(t * Mathf.PI));
         }
 
         // ------------------------------------------------------------------ camera & light
-
-        private bool m_CameraFitDirty = true;
-        private float m_CurrentYaw;
 
         private float CurrentYaw() => m_CameraYawOffset + 90f * m_CameraTurns;
 
@@ -522,7 +481,7 @@ namespace Kris.Packing
 
         private void OnGUI()
         {
-            var box = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 14, wordWrap = true };
+            var box = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 14, wordWrap = true, richText = true };
             box.padding = new RectOffset(10, 10, 8, 8);
 
             if (m_Error != null)
@@ -533,28 +492,24 @@ namespace Kris.Packing
             if (m_Board == null) return;
 
             LevelEntry level = m_Levels[m_LevelIndex];
-            Product sel = m_Board.Products[m_Board.Active];
             string status =
                 $"<b>{level.Name}</b>   ({m_LevelIndex + 1}/{m_Levels.Count})\n" +
                 $"{level.Hint}\n\n" +
-                $"Packed: {m_Board.PackedCount}/{m_Board.Products.Count}    Moves: {m_Board.Moves}\n" +
-                $"Selected: product {sel.Symbol}{(m_Board.IsProductPacked(sel.Id) ? " (in the bag)" : "")}\n" +
-                $"Chain push [C]: {OnOff(m_Rules.ChainPush)}    Slide until blocked [F]: {OnOff(m_Rules.SlideUntilBlocked)}\n" +
-                $"Gravity [G]: {OnOff(m_Rules.Gravity)}    Carry stack [V]: {OnOff(m_Rules.CarryStack)}";
-            box.richText = true;
+                $"Packed: {m_Board.PackedCount}/{m_Board.Products.Count}    Steps: {m_Board.Moves}    Pushes: {m_Board.Pushes}\n" +
+                $"Chain push [C]: {OnOff(m_Rules.ChainPush)}    Carry stack [V]: {OnOff(m_Rules.CarryStack)}\n" +
+                $"Gravity [G]: {OnOff(m_Rules.Gravity)}    Climbing [T]: {OnOff(m_Rules.AllowClimb)}";
             GUI.Box(new Rect(10, 10, 430, 155), status, box);
 
             if (m_ShowHelp)
             {
                 const string help =
                     "<b>Controls</b>\n" +
-                    "Tab / Shift+Tab / click   select product (the others fall)\n" +
-                    "WASD or arrows   slide (relative to camera)\n" +
-                    "E / Q   slide up / down a layer\n" +
+                    "WASD or arrows   walk (relative to the camera)\n" +
+                    "Walk into a product to push it, into a step to climb it\n" +
                     "Z or Backspace   undo      R   reset\n" +
                     "N / B   next / previous level\n" +
                     "[ / ]   turn camera      H   hide help";
-                GUI.Box(new Rect(10, 172, 430, 140), help, box);
+                GUI.Box(new Rect(10, 172, 430, 122), help, box);
             }
 
             if (m_Board.AllPacked || (m_Flash != null && Time.time < m_FlashUntil))

@@ -15,105 +15,119 @@ namespace Kris.Packing
             new Level
             {
                 Name = "1. Warm-up",
-                Hint = "Slide the box into the bag.",
+                Hint = "Walk into the box to push it into the bag.",
                 Text =
-                    "........\n" +
-                    ".AA.....\n" +
-                    ".AA.....\n" +
-                    "........\n" +
-                    "....tt..\n" +
-                    "....tt..\n" +
-                    "........",
+                    ".........\n" +
+                    ".p.......\n" +
+                    "...AA....\n" +
+                    "...AA....\n" +
+                    ".........\n" +
+                    "....tt...\n" +
+                    "....tt...\n" +
+                    ".........",
             },
             new Level
             {
                 Name = "2. Interlock",
                 Hint = "Two L-shaped products fill the bag exactly. Order matters.",
                 Text =
-                    "..........\n" +
-                    ".JJJ...L..\n" +
-                    ".J...LLL..\n" +
-                    "..........\n" +
-                    "...tttt...\n" +
-                    "...tttt...\n" +
-                    "..........",
-            },
-            new Level
-            {
-                Name = "3. Stack",
-                Hint = "The bag is two layers tall. Lift a product with E and slide it over the bag. Pick another product (Tab) and it drops.",
-                Text =
-                    // bottom layer
-                    "..........\n" +
-                    ".AA....tt.\n" +
-                    ".AA.BB.tt.\n" +
-                    "....BB....\n" +
-                    "..........\n" +
-                    "---\n" +
-                    // top layer
-                    "..........\n" +
-                    ".......tt.\n" +
-                    ".......tt.\n" +
-                    "..........\n" +
-                    "..........",
-            },
-            new Level
-            {
-                Name = "4. Full order",
-                Hint = "Four products, a 4x2x2 bag. Chain pushes help.",
-                Text =
-                    // bottom layer
                     "............\n" +
-                    ".JJJ...L....\n" +
-                    ".J...LLL....\n" +
-                    "............\n" +
-                    ".IIII.tttt..\n" +
-                    "......tttt..\n" +
-                    ".KKKK.......\n" +
-                    "............\n" +
-                    "---\n" +
-                    // top layer
+                    ".p..........\n" +
+                    "..JJJ...L...\n" +
+                    "..J...LLL...\n" +
                     "............\n" +
                     "............\n" +
-                    "............\n" +
-                    "............\n" +
-                    "......tttt..\n" +
-                    "......tttt..\n" +
-                    "............\n" +
+                    "....tttt....\n" +
+                    "....tttt....\n" +
                     "............",
             },
             new Level
             {
-                Name = "5. Move the stack",
-                Hint = "Moving the bottom product carries the one on top of it.",
+                Name = "3. Off the counter",
+                Hint = "Walk into the grey counter to climb it, then push the box off into the bag.",
                 Text =
                     // bottom layer
-                    "..........\n" +
-                    ".AAA......\n" +
-                    ".A....ttt.\n" +
-                    "......ttt.\n" +
-                    "..........\n" +
+                    "...........\n" +
+                    ".p.........\n" +
+                    ".....###tt.\n" +
+                    ".AA..###tt.\n" +
+                    ".AA........\n" +
+                    "...........\n" +
+                    "...........\n" +
                     "---\n" +
                     // top layer
-                    "..........\n" +
-                    ".BBB......\n" +
-                    "...B..ttt.\n" +
-                    "......ttt.\n" +
-                    "..........",
+                    "...........\n" +
+                    "...........\n" +
+                    "......BBtt.\n" +
+                    "......BBtt.\n" +
+                    "...........\n" +
+                    "...........\n" +
+                    "...........",
+            },
+            new Level
+            {
+                Name = "4. Move the stack",
+                Hint = "Pushing the bottom product carries the one on top of it.",
+                Text =
+                    // bottom layer
+                    "...........\n" +
+                    ".p.........\n" +
+                    "..AAA..ttt.\n" +
+                    "..A....ttt.\n" +
+                    "...........\n" +
+                    "---\n" +
+                    // top layer
+                    "...........\n" +
+                    "...........\n" +
+                    "..BBB..ttt.\n" +
+                    "....B..ttt.\n" +
+                    "...........",
+            },
+            new Level
+            {
+                Name = "5. Full order",
+                Hint = "Fill the bottom of the bag first, then push the long products off the counter on top.",
+                Text =
+                    // bottom layer
+                    ".............\n" +
+                    ".............\n" +
+                    ".............\n" +
+                    ".............\n" +
+                    "..#####tttt..\n" +
+                    "..#####tttt..\n" +
+                    ".............\n" +
+                    ".......JJJL..\n" +
+                    ".......JLLL..\n" +
+                    ".p...........\n" +
+                    ".............\n" +
+                    "---\n" +
+                    // top layer
+                    ".............\n" +
+                    ".............\n" +
+                    ".............\n" +
+                    ".............\n" +
+                    "...IIIItttt..\n" +
+                    "...KKKKtttt..\n" +
+                    ".............\n" +
+                    ".............\n" +
+                    ".............\n" +
+                    ".............\n" +
+                    ".............",
             },
             new Level
             {
                 Name = "6. Immovable block (preview)",
                 Hint = "The grey block can't be pushed. Pack around it.",
                 Text =
-                    "...........\n" +
-                    ".JJJ...L...\n" +
-                    ".J...LLL...\n" +
-                    "...........\n" +
-                    "...ttt.....\n" +
-                    "...t#t.....\n" +
-                    "...ttt.....\n" +
-                    "...........",
+                    "............\n" +
+                    ".p..........\n" +
+                    "..JJJ...L...\n" +
+                    "..J...LLL...\n" +
+                    "............\n" +
+                    "....ttt.....\n" +
+                    "....t#t.....\n" +
+                    "....ttt.....\n" +
+                    "............",
             },
         };
     }

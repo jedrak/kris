@@ -6,8 +6,15 @@ using System.Text;
 namespace Kris.Packing
 {
     /// <summary>
-    /// Pure game logic for sliding tetris-shaped products into a cube-shaped bag.
+    /// Pure game logic for a courier who pushes tetris-shaped products into a cube-shaped bag, Sokoban style.
     /// No Unity dependency, so it can be unit tested and driven by any view.
+    ///
+    /// Rules:
+    /// - The courier walks one cell at a time on anything solid (the ground, blocks, products).
+    /// - Walking into a product pushes it. With ChainPush, it pushes the products in its way too.
+    ///   With CarryStack, products stacked on top of a pushed product ride along.
+    /// - With Gravity, products fall until something supports them. The courier always falls.
+    /// - With AllowClimb, the courier steps up one level onto something it can't push.
     ///
     /// Level text format: the volume is written as horizontal layers, bottom layer first,
     /// separated by a line that starts with "---". Each layer is a top-down map: its first line
@@ -15,21 +22,21 @@ namespace Kris.Packing
     ///   ' '  void (outside the play volume)
     ///   '.'  open space outside the bag
     ///   't'  space inside the bag
-    ///   '#'  immovable block
-    ///   'A'..'Z'  a product cell outside the bag. Touching cells (also across layers) with the
-    ///             same letter form one product.
-    ///   'a'..'z' (except 't')  a product cell that starts inside the bag (same product as its upper-case letter).
-    ///
-    /// One product is "active" (selected by the player). With Gravity on, every other product falls until it
-    /// rests on the ground, a block or another product; the active one is held where it is.
+    ///   '#'  immovable block (also good as a raised counter)
+    ///   'p'  the courier, in open space ('P' for the courier standing inside the bag)
+    ///   'A'..'Z' (except 'P')  a product cell outside the bag. Touching cells (also across layers) with
+    ///             the same letter form one product.
+    ///   'a'..'z' (except 'p', 't')  a product cell that starts inside the bag (same product as its upper-case letter).
     /// </summary>
     public sealed class PackingBoard
     {
         private struct Snapshot
         {
             public List<Int3>[] ProductCells;
+            public Int3 Player;
+            public Int3 Facing;
             public int Moves;
-            public int Active;
+            public int Pushes;
         }
 
         private readonly Tile[,,] m_Tiles;
@@ -43,11 +50,10 @@ namespace Kris.Packing
         public int Depth { get; }  // Z
         public MoveRules Rules { get; set; }
         public IReadOnlyList<Product> Products => m_Products;
+        public Int3 Player { get; private set; }
+        public Int3 Facing { get; private set; } = Int3.Forward;
         public int Moves { get; private set; }
-
-        /// <summary>The product the player holds. It doesn't fall, and it's the one TryMove moves.</summary>
-        public int Active { get; private set; }
-
+        public int Pushes { get; private set; }
         public bool CanUndo => m_Undo.Count > 0;
 
         public PackingBoard(int width, int height, int depth, MoveRules rules = null)
@@ -68,7 +74,6 @@ namespace Kris.Packing
             if (string.IsNullOrWhiteSpace(text))
                 throw new ArgumentException("Level text is empty.");
 
-            // Split into layers.
             var layers = new List<List<string>>();
             var current = new List<string>();
             foreach (string raw in text.Replace("\r", string.Empty).Split('\n'))
@@ -92,6 +97,7 @@ namespace Kris.Packing
             int width = layers.Max(l => l.Max(line => line.Length));
             var board = new PackingBoard(width, height, depth, rules);
             var productChars = new char[width, height, depth];
+            bool playerFound = false;
 
             for (int y = 0; y < height; y++)
             {
@@ -110,6 +116,13 @@ namespace Kris.Packing
                             case '.': tile = Tile.Open; break;
                             case 't': tile = Tile.Bag; break;
                             case '#': tile = Tile.Block; break;
+                            case 'p':
+                            case 'P':
+                                if (playerFound) throw new FormatException("Level has more than one courier ('p').");
+                                playerFound = true;
+                                board.Player = new Int3(x, y, z);
+                                tile = c == 'P' ? Tile.Bag : Tile.Open;
+                                break;
                             default:
                                 if (!char.IsLetter(c))
                                     throw new FormatException($"Unknown level character '{c}' in layer {y}, row {row}, column {x}.");
@@ -121,6 +134,8 @@ namespace Kris.Packing
                     }
                 }
             }
+
+            if (!playerFound) throw new FormatException("Level has no courier ('p').");
 
             // Flood fill to group touching cells with the same letter into one product.
             var visited = new bool[width, height, depth];
@@ -149,7 +164,6 @@ namespace Kris.Packing
                 board.AddProduct(c, cells);
             }
 
-            if (board.m_Products.Count == 0) throw new FormatException("Level has no products.");
             board.Settle(new List<int>());
             board.m_Initial = board.TakeSnapshot();
             return board;
@@ -172,102 +186,101 @@ namespace Kris.Packing
         /// <summary>Product id on that cell, or -1.</summary>
         public int ProductAt(Int3 c) => InBounds(c) ? m_Occupancy[c.X, c.Y, c.Z] : -1;
 
-        /// <summary>Open space or bag space: a product may be here if no other product is.</summary>
+        /// <summary>Open space or bag space: something may be here if nothing else is.</summary>
         public bool IsFreeSpace(Int3 c)
         {
             Tile t = TileAt(c);
             return t == Tile.Open || t == Tile.Bag;
         }
 
+        /// <summary>Free space with no product and no courier in it.</summary>
+        public bool IsEmpty(Int3 c) => IsFreeSpace(c) && ProductAt(c) < 0 && c != Player;
+
         public bool IsProductPacked(int id) => m_Products[id].Cells.All(c => TileAt(c) == Tile.Bag);
 
         public int PackedCount => m_Products.Count(p => IsProductPacked(p.Id));
 
         /// <summary>Every product is fully inside the bag. This is when the stress test would start.</summary>
-        public bool AllPacked => m_Products.All(p => IsProductPacked(p.Id));
+        public bool AllPacked => m_Products.Count > 0 && m_Products.All(p => IsProductPacked(p.Id));
 
         // ------------------------------------------------------------------ moving
 
         /// <summary>
-        /// Make another product the active one. With Gravity, the product that was active is let go and falls.
-        /// Can be undone when something fell.
-        /// </summary>
-        public MoveReport SetActive(int productId)
-        {
-            var report = new MoveReport { Success = false, Direction = Int3.Down, MovedProducts = new List<int>() };
-            if (productId < 0 || productId >= m_Products.Count || productId == Active) return report;
-
-            Snapshot before = TakeSnapshot();
-            Active = productId;
-            Settle(report.MovedProducts);
-            if (report.MovedProducts.Count > 0) m_Undo.Push(before);
-            report.Success = true;
-            return report;
-        }
-
-        /// <summary>Drop loose products right away, e.g. after Gravity was switched on. Not added to undo.</summary>
-        public void ApplyGravity() => Settle(new List<int>());
-
-        /// <summary>Make productId active (see SetActive) and slide it. See the other overload.</summary>
-        public MoveReport TryMove(int productId, Int3 dir)
-        {
-            if (productId < 0 || productId >= m_Products.Count) return MoveReport.Blocked(dir);
-            if (productId != Active) SetActive(productId);
-            return TryMove(dir);
-        }
-
-        /// <summary>
-        /// Slide the active product one cell (or until blocked, with SlideUntilBlocked).
-        /// With CarryStack, products stacked on top ride along. With ChainPush, products in the way are pushed
-        /// (with their own stacks). The whole move is blocked if anything would hit a block, the edge of the
-        /// volume, or (without ChainPush) another product. Afterwards, with Gravity, loose products fall.
+        /// The courier takes one step in a horizontal direction: walks, pushes the product in front,
+        /// or climbs onto it if it can't be pushed. Then everything loose falls.
+        /// The courier turns to face the direction even when the step is blocked.
         /// </summary>
         public MoveReport TryMove(Int3 dir)
         {
-            List<int> group = CollectMoveGroup(Active, dir);
-            if (group == null) return MoveReport.Blocked(dir);
+            if (dir.Y != 0) return MoveReport.Blocked(dir);
+            Facing = dir;
+            Int3 target = Player + dir;
+            if (!InBounds(target)) return MoveReport.Blocked(dir);
 
-            PushUndo();
-            var moved = new List<int>();
-            int steps = 0;
-            do
+            var report = new MoveReport { Direction = dir, MovedProducts = new List<int>() };
+
+            if (IsEmpty(target))
             {
-                TranslateProducts(group, dir);
-                foreach (int id in group)
-                    if (!moved.Contains(id)) moved.Add(id);
-                steps++;
-                Settle(moved);
-                group = Rules.SlideUntilBlocked ? CollectMoveGroup(Active, dir) : null;
-            } while (group != null);
+                PushUndo();
+                Player = target;
+                report.Outcome = MoveOutcome.Walked;
+            }
+            else
+            {
+                int hit = ProductAt(target);
+                List<int> group = hit >= 0 ? CollectPushGroup(hit, dir) : null;
+                if (group != null)
+                {
+                    PushUndo();
+                    TranslateProducts(group, dir);
+                    report.MovedProducts.AddRange(group);
+                    Player = target;
+                    Pushes++;
+                    report.Outcome = MoveOutcome.Pushed;
+                }
+                else if (CanClimb(target))
+                {
+                    PushUndo();
+                    Player = target + Int3.Up;
+                    report.Outcome = MoveOutcome.Climbed;
+                }
+                else
+                {
+                    return MoveReport.Blocked(dir);
+                }
+            }
 
             Moves++;
-            return new MoveReport { Success = true, Direction = dir, Steps = steps, MovedProducts = moved };
+            report.PlayerFall = Settle(report.MovedProducts);
+            return report;
         }
 
-        /// <summary>The products one step moves (the given one first), or null if the step is blocked.</summary>
-        private List<int> CollectMoveGroup(int first, Int3 dir)
+        private bool CanClimb(Int3 target) =>
+            Rules.AllowClimb && IsEmpty(Player + Int3.Up) && IsEmpty(target + Int3.Up);
+
+        /// <summary>The products one push moves (the hit one first), or null if the push is blocked.</summary>
+        private List<int> CollectPushGroup(int first, Int3 dir)
         {
             var group = new List<int> { first };
             var inGroup = new HashSet<int> { first };
-            int pushed = 0;
+            int pushed = 1;
+            if (Rules.MaxPushedProducts > 0 && pushed > Rules.MaxPushedProducts) return null;
+
             for (int i = 0; i < group.Count; i++)
             {
                 foreach (Int3 c in m_Products[group[i]].Cells)
                 {
-                    // Something stacked on top rides along. (Checked first, so lifting a stack doesn't count as a push.)
+                    // Something stacked on top rides along (checked first, so it doesn't count as a push).
                     if (Rules.CarryStack)
                     {
                         int rider = ProductAt(c + Int3.Up);
-                        if (rider >= 0 && !inGroup.Contains(rider))
-                        {
-                            inGroup.Add(rider);
-                            group.Add(rider);
-                        }
+                        if (rider >= 0 && inGroup.Add(rider)) group.Add(rider);
                     }
 
                     // Something in the way?
                     Int3 n = c + dir;
                     if (!IsFreeSpace(n)) return null;
+                    if (n == Player) continue; // a hooked shape may move into the cell the courier leaves
                     int other = ProductAt(n);
                     if (other >= 0 && !inGroup.Contains(other))
                     {
@@ -278,25 +291,46 @@ namespace Kris.Packing
                     }
                 }
             }
+
+            // The courier steps into the cell in front; no product may end up there.
+            Int3 playerTarget = Player + dir;
+            foreach (int id in group)
+                foreach (Int3 c in m_Products[id].Cells)
+                    if (c + dir == playerTarget) return null;
             return group;
         }
 
-        /// <summary>With Gravity, drops every unsupported product except the active one. Adds fallen ids to fallen.</summary>
-        private void Settle(List<int> fallen)
+        /// <summary>
+        /// Drops loose products (with Gravity) and the courier until everything is supported.
+        /// The courier holds up what's on them. Returns how far the courier fell.
+        /// </summary>
+        private int Settle(List<int> fallen)
         {
-            if (!Rules.Gravity) return;
+            int playerFall = 0;
             bool changed = true;
             while (changed)
             {
                 changed = false;
-                foreach (Product p in m_Products)
+                if (Rules.Gravity)
                 {
-                    if (p.Id == Active || !CanFall(p)) continue;
-                    TranslateProducts(new List<int> { p.Id }, Int3.Down);
-                    if (!fallen.Contains(p.Id)) fallen.Add(p.Id);
+                    foreach (Product p in m_Products)
+                    {
+                        if (!CanFall(p)) continue;
+                        TranslateProducts(new List<int> { p.Id }, Int3.Down);
+                        if (!fallen.Contains(p.Id)) fallen.Add(p.Id);
+                        changed = true;
+                    }
+                }
+
+                Int3 below = Player + Int3.Down;
+                if (IsFreeSpace(below) && ProductAt(below) < 0)
+                {
+                    Player = below;
+                    playerFall++;
                     changed = true;
                 }
             }
+            return playerFall;
         }
 
         private bool CanFall(Product p)
@@ -304,7 +338,7 @@ namespace Kris.Packing
             foreach (Int3 c in p.Cells)
             {
                 Int3 below = c + Int3.Down;
-                if (!IsFreeSpace(below)) return false; // ground (edge of the volume), void or block
+                if (!IsFreeSpace(below) || below == Player) return false; // ground, void, block or courier
                 int other = ProductAt(below);
                 if (other >= 0 && other != p.Id) return false;
             }
@@ -343,19 +377,26 @@ namespace Kris.Packing
             Restore(m_Initial);
         }
 
+        /// <summary>Drop loose things right away, e.g. after Gravity was switched on. Not added to undo.</summary>
+        public void ApplyGravity() => Settle(new List<int>());
+
         private void PushUndo() => m_Undo.Push(TakeSnapshot());
 
         private Snapshot TakeSnapshot() => new Snapshot
         {
             ProductCells = m_Products.Select(p => new List<Int3>(p.Cells)).ToArray(),
+            Player = Player,
+            Facing = Facing,
             Moves = Moves,
-            Active = Active,
+            Pushes = Pushes,
         };
 
         private void Restore(Snapshot s)
         {
+            Player = s.Player;
+            Facing = s.Facing;
             Moves = s.Moves;
-            Active = s.Active;
+            Pushes = s.Pushes;
             ClearOccupancy();
             for (int i = 0; i < m_Products.Count; i++)
             {
@@ -374,11 +415,11 @@ namespace Kris.Packing
                 m_Occupancy[x, y, z] = -1;
         }
 
-        /// <summary>A compact string of the product positions, for solvers and tests.</summary>
+        /// <summary>A compact string of the courier and product positions, for solvers and tests.</summary>
         public string StateKey()
         {
             var sb = new StringBuilder();
-            sb.Append(Active).Append(':');
+            sb.Append(Player.X).Append(',').Append(Player.Y).Append(',').Append(Player.Z).Append(':');
             foreach (Product p in m_Products)
             {
                 Int3 min = p.Cells[0];
