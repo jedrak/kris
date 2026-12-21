@@ -88,6 +88,9 @@ namespace Kris.Packing
 
         /// <summary>The courier can step up one level onto a product or block it can't push.</summary>
         public bool AllowClimb = true;
+
+        /// <summary>The courier can lift the product in front of them above their head, carry it, and put it down.</summary>
+        public bool AllowLift = true;
     }
 
     public enum MoveOutcome
@@ -96,6 +99,8 @@ namespace Kris.Packing
         Walked,
         Pushed,
         Climbed,
+        Lifted,
+        Placed,
     }
 
     /// <summary>What happened on one step, so a view can react to it.</summary>

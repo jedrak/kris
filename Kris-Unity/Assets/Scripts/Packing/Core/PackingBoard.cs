@@ -15,6 +15,9 @@ namespace Kris.Packing
     ///   With CarryStack, products stacked on top of a pushed product ride along.
     /// - With Gravity, products fall until something supports them. The courier always falls.
     /// - With AllowClimb, the courier steps up one level onto something it can't push.
+    /// - With AllowLift, the courier lifts the product in front of them above their head (only if nothing is
+    ///   stacked on it), carries it while walking, climbing and falling, and puts it down one cell in front
+    ///   at head height, where it drops onto whatever is below. That is how products reach higher levels.
     ///
     /// Level text format: the volume is written as horizontal layers, bottom layer first,
     /// separated by a line that starts with "---". Each layer is a top-down map: its first line
@@ -35,6 +38,7 @@ namespace Kris.Packing
             public List<Int3>[] ProductCells;
             public Int3 Player;
             public Int3 Facing;
+            public int Held;
             public int Moves;
             public int Pushes;
         }
@@ -52,6 +56,9 @@ namespace Kris.Packing
         public IReadOnlyList<Product> Products => m_Products;
         public Int3 Player { get; private set; }
         public Int3 Facing { get; private set; } = Int3.Forward;
+
+        /// <summary>The product the courier holds above their head, or -1.</summary>
+        public int Held { get; private set; } = -1;
         public int Moves { get; private set; }
         public int Pushes { get; private set; }
         public bool CanUndo => m_Undo.Count > 0;
@@ -207,8 +214,8 @@ namespace Kris.Packing
 
         /// <summary>
         /// The courier takes one step in a horizontal direction: walks, pushes the product in front,
-        /// or climbs onto it if it can't be pushed. Then everything loose falls.
-        /// The courier turns to face the direction even when the step is blocked.
+        /// or climbs onto it if it can't be pushed. A held product moves along and must fit where it goes.
+        /// Then everything loose falls. The courier turns to face the direction even when the step is blocked.
         /// </summary>
         public MoveReport TryMove(Int3 dir)
         {
@@ -217,42 +224,163 @@ namespace Kris.Packing
             Int3 target = Player + dir;
             if (!InBounds(target)) return MoveReport.Blocked(dir);
 
+            Snapshot before = TakeSnapshot();
             var report = new MoveReport { Direction = dir, MovedProducts = new List<int>() };
 
-            if (IsEmpty(target))
+            // Take the held product out of the grid, step, then put it back moved by the same amount.
+            List<int> held = HeldGroup();
+            SetOccupancy(held, -1);
+            bool ok = StepCourier(dir, target, ref report);
+            if (ok)
             {
-                PushUndo();
-                Player = target;
-                report.Outcome = MoveOutcome.Walked;
-            }
-            else
-            {
-                int hit = ProductAt(target);
-                List<int> group = hit >= 0 ? CollectPushGroup(hit, dir) : null;
-                if (group != null)
+                Int3 delta = Player - before.Player;
+                ok = CanPlace(held, delta);
+                if (ok)
                 {
-                    PushUndo();
-                    TranslateProducts(group, dir);
-                    report.MovedProducts.AddRange(group);
-                    Player = target;
-                    Pushes++;
-                    report.Outcome = MoveOutcome.Pushed;
-                }
-                else if (CanClimb(target))
-                {
-                    PushUndo();
-                    Player = target + Int3.Up;
-                    report.Outcome = MoveOutcome.Climbed;
-                }
-                else
-                {
-                    return MoveReport.Blocked(dir);
+                    MoveCells(held, delta);
+                    report.MovedProducts.AddRange(held);
                 }
             }
+            if (!ok)
+            {
+                Restore(before);
+                Facing = dir;
+                return MoveReport.Blocked(dir);
+            }
+            SetOccupancy(held);
 
+            m_Undo.Push(before);
             Moves++;
             report.PlayerFall = Settle(report.MovedProducts);
             return report;
+        }
+
+        /// <summary>Walk, push or climb, without gravity. Returns false if the courier can't step.</summary>
+        private bool StepCourier(Int3 dir, Int3 target, ref MoveReport report)
+        {
+            if (IsEmpty(target))
+            {
+                Player = target;
+                report.Outcome = MoveOutcome.Walked;
+                return true;
+            }
+
+            int hit = ProductAt(target);
+            List<int> group = hit >= 0 ? CollectPushGroup(hit, dir) : null;
+            if (group != null)
+            {
+                TranslateProducts(group, dir);
+                report.MovedProducts.AddRange(group);
+                Player = target;
+                Pushes++;
+                report.Outcome = MoveOutcome.Pushed;
+                return true;
+            }
+
+            if (CanClimb(target))
+            {
+                Player = target + Int3.Up;
+                report.Outcome = MoveOutcome.Climbed;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Lift the product in front, or put down the one held. See the class comment.</summary>
+        public MoveReport TryLiftOrPlace() => Held < 0 ? TryLift() : TryPlace();
+
+        private MoveReport TryLift()
+        {
+            if (!Rules.AllowLift) return MoveReport.Blocked(Facing);
+            int id = ProductAt(Player + Facing);
+            if (id < 0) return MoveReport.Blocked(Facing);
+            List<Int3> cells = m_Products[id].Cells;
+
+            // Too heavy with something stacked on it.
+            foreach (Int3 c in cells)
+            {
+                int above = ProductAt(c + Int3.Up);
+                if (above >= 0 && above != id) return MoveReport.Blocked(Facing);
+            }
+
+            // Bring it back over the courier, with its lowest cells just above their head.
+            int minY = cells.Min(c => c.Y);
+            Int3 delta = -Facing + new Int3(0, Player.Y + 1 - minY, 0);
+            var group = new List<int> { id };
+            SetOccupancy(group, -1);
+            bool fits = CanPlace(group, delta);
+            SetOccupancy(group);
+            if (!fits) return MoveReport.Blocked(Facing);
+
+            PushUndo();
+            TranslateProducts(group, delta);
+            Held = id;
+            Moves++;
+            var report = new MoveReport { Outcome = MoveOutcome.Lifted, Direction = Facing, MovedProducts = group };
+            report.PlayerFall = Settle(report.MovedProducts);
+            return report;
+        }
+
+        private MoveReport TryPlace()
+        {
+            List<int> group = HeldGroup();
+            SetOccupancy(group, -1);
+            bool fits = CanPlace(group, Facing);
+            SetOccupancy(group);
+            if (!fits) return MoveReport.Blocked(Facing);
+
+            PushUndo();
+            TranslateProducts(group, Facing);
+            Held = -1;
+            Moves++;
+            var report = new MoveReport { Outcome = MoveOutcome.Placed, Direction = Facing, MovedProducts = new List<int>(group) };
+            report.PlayerFall = Settle(report.MovedProducts);
+            return report;
+        }
+
+        /// <summary>The held product and everything stacked on it (with CarryStack), or an empty list.</summary>
+        private List<int> HeldGroup()
+        {
+            var group = new List<int>();
+            if (Held < 0) return group;
+            group.Add(Held);
+            if (!Rules.CarryStack) return group;
+            for (int i = 0; i < group.Count; i++)
+                foreach (Int3 c in m_Products[group[i]].Cells)
+                {
+                    int rider = ProductAt(c + Int3.Up);
+                    if (rider >= 0 && !group.Contains(rider)) group.Add(rider);
+                }
+            return group;
+        }
+
+        /// <summary>
+        /// Whether the products could move by delta into empty space. Their own cells must already be
+        /// taken out of the occupancy grid.
+        /// </summary>
+        private bool CanPlace(List<int> ids, Int3 delta)
+        {
+            foreach (int id in ids)
+                foreach (Int3 c in m_Products[id].Cells)
+                    if (!IsEmpty(c + delta)) return false;
+            return true;
+        }
+
+        /// <summary>Moves cells without touching the occupancy grid.</summary>
+        private void MoveCells(List<int> ids, Int3 delta)
+        {
+            foreach (int id in ids)
+            {
+                List<Int3> cells = m_Products[id].Cells;
+                for (int i = 0; i < cells.Count; i++) cells[i] += delta;
+            }
+        }
+
+        private void SetOccupancy(List<int> ids, int value = int.MinValue)
+        {
+            foreach (int id in ids)
+                foreach (Int3 c in m_Products[id].Cells)
+                    m_Occupancy[c.X, c.Y, c.Z] = value == int.MinValue ? id : value;
         }
 
         private bool CanClimb(Int3 target) =>
@@ -311,23 +439,37 @@ namespace Kris.Packing
             while (changed)
             {
                 changed = false;
+                List<int> held = HeldGroup();
                 if (Rules.Gravity)
                 {
                     foreach (Product p in m_Products)
                     {
-                        if (!CanFall(p)) continue;
+                        if (held.Contains(p.Id) || !CanFall(p)) continue;
                         TranslateProducts(new List<int> { p.Id }, Int3.Down);
                         if (!fallen.Contains(p.Id)) fallen.Add(p.Id);
                         changed = true;
                     }
                 }
 
+                // The courier falls, and the product they hold comes down with them.
                 Int3 below = Player + Int3.Down;
                 if (IsFreeSpace(below) && ProductAt(below) < 0)
                 {
+                    SetOccupancy(held, -1);
+                    Int3 from = Player;
                     Player = below;
-                    playerFall++;
-                    changed = true;
+                    bool heldFits = CanPlace(held, Int3.Down);
+                    if (heldFits)
+                    {
+                        MoveCells(held, Int3.Down);
+                        playerFall++;
+                        changed = true;
+                    }
+                    else
+                    {
+                        Player = from;
+                    }
+                    SetOccupancy(held);
                 }
             }
             return playerFall;
@@ -387,6 +529,7 @@ namespace Kris.Packing
             ProductCells = m_Products.Select(p => new List<Int3>(p.Cells)).ToArray(),
             Player = Player,
             Facing = Facing,
+            Held = Held,
             Moves = Moves,
             Pushes = Pushes,
         };
@@ -395,6 +538,7 @@ namespace Kris.Packing
         {
             Player = s.Player;
             Facing = s.Facing;
+            Held = s.Held;
             Moves = s.Moves;
             Pushes = s.Pushes;
             ClearOccupancy();
@@ -419,7 +563,7 @@ namespace Kris.Packing
         public string StateKey()
         {
             var sb = new StringBuilder();
-            sb.Append(Player.X).Append(',').Append(Player.Y).Append(',').Append(Player.Z).Append(':');
+            sb.Append(Player.X).Append(',').Append(Player.Y).Append(',').Append(Player.Z).Append(',').Append(Held).Append(':');
             foreach (Product p in m_Products)
             {
                 Int3 min = p.Cells[0];

@@ -316,6 +316,11 @@ namespace Kris.Packing
                 m_Rules.CarryStack = !m_Rules.CarryStack;
                 Flash("Carry stack " + OnOff(m_Rules.CarryStack));
             }
+            if (kb.lKey.wasPressedThisFrame)
+            {
+                m_Rules.AllowLift = !m_Rules.AllowLift;
+                Flash("Lifting " + OnOff(m_Rules.AllowLift));
+            }
             if (kb.tKey.wasPressedThisFrame)
             {
                 m_Rules.AllowClimb = !m_Rules.AllowClimb;
@@ -326,6 +331,24 @@ namespace Kris.Packing
             if (kb.leftBracketKey.wasPressedThisFrame) m_CameraTurns--;
             if (kb.rightBracketKey.wasPressedThisFrame) m_CameraTurns++;
             if (kb.hKey.wasPressedThisFrame) m_ShowHelp = !m_ShowHelp;
+
+            // Lift / put down
+            if (kb.spaceKey.wasPressedThisFrame || kb.eKey.wasPressedThisFrame)
+            {
+                bool wasPacked = m_Board.AllPacked;
+                bool holding = m_Board.Held >= 0;
+                MoveReport report = m_Board.TryLiftOrPlace();
+                if (!report.Success)
+                {
+                    m_BumpDirection = ToWorld(m_Board.Facing);
+                    m_BumpTime = Time.time;
+                    Flash(holding ? "No room to put it down there" : m_Rules.AllowLift ? "Nothing to lift (or something is on top / no room above)" : "Lifting is OFF");
+                }
+                else if (!wasPacked && m_Board.AllPacked)
+                {
+                    Flash("All products packed! The stress test would run now.", 4f);
+                }
+            }
 
             // Walking with key repeat
             foreach (Key key in s_MoveKeys)
@@ -497,8 +520,9 @@ namespace Kris.Packing
                 $"{level.Hint}\n\n" +
                 $"Packed: {m_Board.PackedCount}/{m_Board.Products.Count}    Steps: {m_Board.Moves}    Pushes: {m_Board.Pushes}\n" +
                 $"Chain push [C]: {OnOff(m_Rules.ChainPush)}    Carry stack [V]: {OnOff(m_Rules.CarryStack)}\n" +
-                $"Gravity [G]: {OnOff(m_Rules.Gravity)}    Climbing [T]: {OnOff(m_Rules.AllowClimb)}";
-            GUI.Box(new Rect(10, 10, 430, 155), status, box);
+                $"Gravity [G]: {OnOff(m_Rules.Gravity)}    Climbing [T]: {OnOff(m_Rules.AllowClimb)}    Lifting [L]: {OnOff(m_Rules.AllowLift)}\n" +
+                (m_Board.Held >= 0 ? $"Holding product {m_Board.Products[m_Board.Held].Symbol}" : "Hands free");
+            GUI.Box(new Rect(10, 10, 470, 175), status, box);
 
             if (m_ShowHelp)
             {
@@ -506,10 +530,11 @@ namespace Kris.Packing
                     "<b>Controls</b>\n" +
                     "WASD or arrows   walk (relative to the camera)\n" +
                     "Walk into a product to push it, into a step to climb it\n" +
+                    "Space or E   lift the product in front / put it down in front\n" +
                     "Z or Backspace   undo      R   reset\n" +
                     "N / B   next / previous level\n" +
                     "[ / ]   turn camera      H   hide help";
-                GUI.Box(new Rect(10, 172, 430, 122), help, box);
+                GUI.Box(new Rect(10, 192, 470, 140), help, box);
             }
 
             if (m_Board.AllPacked || (m_Flash != null && Time.time < m_FlashUntil))
